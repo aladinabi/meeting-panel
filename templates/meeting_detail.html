@@ -1,0 +1,168 @@
+{% extends "base.html" %}
+
+{% block title %}{{ meeting.title }} — Meeting Panel{% endblock %}
+
+{% block content %}
+<!-- Meeting summary card with ICS calendar download -->
+<section class="card section-gap">
+    <div class="card-header">
+        <div>
+            <span class="badge">{{ meeting.meeting_type }}</span>
+            <h1 class="detail-title">{{ meeting.title }}</h1>
+        </div>
+
+        <div class="header-actions">
+            <a href="{{ url_for('download_meeting_ics', meeting_id=meeting.id) }}" class="btn btn-primary">
+                Download ICS
+            </a>
+            <a href="{{ url_for('dashboard') }}" class="btn btn-secondary">Back to Dashboard</a>
+        </div>
+    </div>
+
+    <dl class="detail-list">
+        <dt>Date</dt>
+        <dd>{{ formatted_date }}</dd>
+
+        <dt>Time</dt>
+        <dd>{{ formatted_time }} ({{ meeting.duration }} minutes)</dd>
+
+        <dt>Platform</dt>
+        <dd>{{ meeting.platform }}</dd>
+
+        <dt>Meeting Link</dt>
+        <dd>
+            {% if meeting.meeting_link %}
+                {% if meeting.meeting_link.startswith(('http://', 'https://')) %}
+                    <a
+                        href="{{ meeting.meeting_link }}"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="text-link"
+                    >
+                        {{ meeting.meeting_link }}
+                    </a>
+                {% else %}
+                    {{ meeting.meeting_link }}
+                {% endif %}
+            {% else %}
+                <span class="cell-muted">—</span>
+            {% endif %}
+        </dd>
+
+        <dt>Agenda</dt>
+        <dd class="pre-line">{{ meeting.agenda or "—" }}</dd>
+    </dl>
+</section>
+
+<!-- Auto-generated English announcement post with one-click Copy Post button -->
+<section class="card section-gap">
+    <div class="card-header">
+        <h2>Announcement Post</h2>
+        <button type="button" id="copy-post-btn" class="btn btn-secondary btn-sm">
+            Copy Post
+        </button>
+    </div>
+
+    <pre id="announcement-post" class="post-box">{{ announcement_post }}</pre>
+</section>
+
+<!-- Participants list with pre-filled WhatsApp (wa.me) and Email (mailto:) links -->
+<section class="card">
+    <div class="card-header">
+        <h2>Participants</h2>
+        <span class="badge">{{ participants|length }} selected</span>
+    </div>
+
+    {% if participants %}
+        <div class="participant-cards">
+            {% for p in participants %}
+                <div class="participant-card">
+                    <div class="participant-card-top">
+                        <div>
+                            <div class="participant-name">{{ p.name }}</div>
+                            <div class="cell-muted">
+                                {% if p.whatsapp_number %}WhatsApp: {{ p.whatsapp_number }}{% endif %}
+                                {% if p.whatsapp_number and p.email %} · {% endif %}
+                                {% if p.email %}Email: {{ p.email }}{% endif %}
+                                {% if not p.whatsapp_number and not p.email %}No contact details saved{% endif %}
+                            </div>
+                        </div>
+
+                        <div>
+                            <span class="pill {{ 'pill-on' if p.notify_email else 'pill-off' }}">
+                                Email: {{ "On" if p.notify_email else "Off" }}
+                            </span>
+                            <span class="pill {{ 'pill-on' if p.notify_whatsapp else 'pill-off' }}">
+                                WhatsApp: {{ "On" if p.notify_whatsapp else "Off" }}
+                            </span>
+                        </div>
+                    </div>
+
+                    <!-- Action links generated for each participant (no automatic sending) -->
+                    <div class="actions participant-actions">
+                        {% if p.whatsapp_link %}
+                            <a
+                                href="{{ p.whatsapp_link }}"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                class="btn btn-whatsapp btn-sm"
+                            >
+                                WhatsApp
+                            </a>
+                        {% else %}
+                            <span class="cell-muted">No WhatsApp number</span>
+                        {% endif %}
+
+                        {% if p.email_link %}
+                            <a href="{{ p.email_link }}" class="btn btn-secondary btn-sm">
+                                Email
+                            </a>
+                        {% else %}
+                            <span class="cell-muted">No email address</span>
+                        {% endif %}
+                    </div>
+                </div>
+            {% endfor %}
+        </div>
+    {% else %}
+        <div class="empty-state">
+            <p>No participants were selected for this meeting.</p>
+        </div>
+    {% endif %}
+</section>
+
+<!-- Copy-to-clipboard behavior for the Copy Post button -->
+<script>
+    (function () {
+        const copyBtn = document.getElementById("copy-post-btn");
+        const postElement = document.getElementById("announcement-post");
+        if (!copyBtn || !postElement) return;
+
+        function showCopiedFeedback() {
+            copyBtn.textContent = "Copied!";
+            setTimeout(function () {
+                copyBtn.textContent = "Copy Post";
+            }, 2000);
+        }
+
+        copyBtn.addEventListener("click", function () {
+            const text = postElement.textContent;
+
+            // Use modern Clipboard API when available, with a textarea fallback.
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(showCopiedFeedback);
+            } else {
+                const temp = document.createElement("textarea");
+                temp.value = text;
+                temp.style.position = "fixed";
+                temp.style.opacity = "0";
+                document.body.appendChild(temp);
+                temp.select();
+                document.execCommand("copy");
+                document.body.removeChild(temp);
+                showCopiedFeedback();
+            }
+        });
+    })();
+</script>
+{% endblock %}

@@ -6,19 +6,23 @@ This file sets up:
 2. SQLite database connection and table initialization (meetings, participants, join table).
 3. Single-password admin authentication using Flask sessions.
 4. Basic routes for login, logout, and the meetings dashboard.
-5. Meeting creation route and validation helpers.
+5. Meeting creation, detail view, announcement post, participant links, and ICS download.
 6. Participant management routes (list, add, edit, delete, and CSV import).
 """
 
 import csv
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 import hmac
 import io
 import os
+import re
 import sqlite3
+from urllib.parse import quote
 
 from flask import (
     Flask,
+    Response,
     abort,
     flash,
     g,
@@ -394,6 +398,237 @@ def create_meeting():
         participants=participants,
         meeting_types=MEETING_TYPES,
         meeting_durations=MEETING_DURATIONS,
+    )
+
+
+def get_meeting_or_404(meeting_id):
+    """Fetch a single meeting by ID or return a 404 Not Found error."""
+    db = get_db()
+    meeting = db.execute(
+        """
+        SELECT
+            id,
+            meeting_type,
+            title,
+            meeting_date,
+            meeting_time,
+            duration,
+            agenda,
+            platform,
+            meeting_link
+        FROM meetings
+        WHERE id = ?
+        """,
+        (meeting_id,),
+    ).fetchone()
+    if meeting is None:
+        abort(404)
+    return meeting
+
+
+def format_meeting_datetime(meeting_date, meeting_time):
+    """Format YYYY-MM-DD and HH:MM into readable English date and time strings."""
+    try:
+        dt = datetime.strptime(f"{meeting_date} {meeting_time}", "%Y-%m-%d %H:%M")
+        formatted_date = dt.strftime("%A, %B %d, %Y").replace(" 0", " ")
+        formatted_time = dt.strftime("%I:%M %p").lstrip("0")
+        return formatted_date, formatted_time
+    except ValueError:
+        # Fallback to raw stored strings if format is unexpected.
+        return meeting_date, meeting_time
+
+
+def build_announcement_post(meeting):
+    """Generate a ready-to-share English announcement post from meeting details."""
+    formatted_date, formatted_time = format_meeting_datetime(
+        meeting["meeting_date"], meeting["meeting_time"]
+    )
+
+    lines = [
+        f"You are invited to our upcoming {meeting['meeting_type']}: {meeting['title']}",
+        "",
+        f"Date: {formatted_date}",
+        f"Time: {formatted_time}",
+        f"Duration: {meeting['duration']} minutes",
+        f"Platform: {meeting['platform']}",
+    ]
+
+    if meeting["meeting_link"]:
+        lines.append(f"Meeting Link: {meeting['meeting_link']}")
+
+    if meeting["agenda"]:
+        lines.extend(["", "Agenda:", meeting["agenda"]])
+
+    lines.extend(["", "We look forward to seeing you there!"])
+    return "\n".join(lines)
+
+
+def build_whatsapp_link(whatsapp_number, message_text):
+    """Build a wa.me link with digits-only phone number and URL-encoded message text."""
+    # wa.me expects international digits only (no '+', spaces, or dashes).
+    clean_digits = re.sub(r"\D", "", whatsapp_number or "")
+    if not clean_digits:
+        return None
+    return f"https://wa.me/{clean_digits}?text={quote(message_text, safe='')}"
+
+
+def build_mailto_link(email, subject, body):
+    """Build a mailto: link with pre-filled subject and body (does not send automatically)."""
+    clean_email = (email or "").strip()
+    if not clean_email:
+        return None
+    encoded_email = quote(clean_email, safe="@.+_-")
+    encoded_subject = quote(subject, safe="")
+    encoded_body = quote(body, safe="")
+    return f"mailto:{encoded_email}?subject={encoded_subject}&body={encoded_body}"
+
+
+def escape_ics_text(value):
+    """Escape special characters required by the RFC 5545 iCalendar specification."""
+    text = (value or "").replace("\\", "\\\\")
+    text = text.replace(";", "\\;").replace(",", "\\,")
+    text = text.replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\n")
+    return text
+
+
+def build_ics_content(meeting, announcement_post):
+    """Generate a standard .ics calendar file string for a meeting."""
+    try:
+        start_dt = datetime.strptime(
+            f"{meeting['meeting_date']} {meeting['meeting_time']}", "%Y-%m-%d %H:%M"
+        )
+    except ValueError:
+        start_dt = datetime.now()
+
+    end_dt = start_dt + timedelta(minutes=int(meeting["duration"]))
+    dtstamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+    summary = f"{meeting['meeting_type']}: {meeting['title']}"
+    location = meeting["meeting_link"] or meeting["platform"]
+
+    ics_lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//Meeting Panel//Admin Scheduler//EN",
+        "CALSCALE:GREGORIAN",
+        "METHOD:PUBLISH",
+        "BEGIN:VEVENT",
+        f"UID:meeting-{meeting['id']}@meeting-panel.local",
+        f"DTSTAMP:{dtstamp}",
+        # Floating local time keeps the scheduled clock time intact across calendar apps.
+        f"DTSTART:{start_dt.strftime('%Y%m%dT%H%M%S')}",
+        f"DTEND:{end_dt.strftime('%Y%m%dT%H%M%S')}",
+        f"SUMMARY:{escape_ics_text(summary)}",
+        f"DESCRIPTION:{escape_ics_text(announcement_post)}",
+        f"LOCATION:{escape_ics_text(location)}",
+    ]
+
+    if meeting["meeting_link"]:
+        ics_lines.append(f"URL:{meeting['meeting_link']}")
+
+    # Reminder 1 day before the meeting.
+    ics_lines.extend(
+        [
+            "BEGIN:VALARM",
+            "TRIGGER:-P1D",
+            "ACTION:DISPLAY",
+            f"DESCRIPTION:{escape_ics_text(f'Reminder: {summary} starts in 1 day')}",
+            "END:VALARM",
+        ]
+    )
+
+    # Reminder 30 minutes before the meeting.
+    ics_lines.extend(
+        [
+            "BEGIN:VALARM",
+            "TRIGGER:-PT30M",
+            "ACTION:DISPLAY",
+            f"DESCRIPTION:{escape_ics_text(f'Reminder: {summary} starts in 30 minutes')}",
+            "END:VALARM",
+        ]
+    )
+
+    ics_lines.extend(["END:VEVENT", "END:VCALENDAR", ""])
+    return "\r\n".join(ics_lines)
+
+
+@app.route("/meetings/<int:meeting_id>")
+@login_required
+def meeting_detail(meeting_id):
+    """Show meeting details, generated English post, ICS button, and participant share links."""
+    meeting = get_meeting_or_404(meeting_id)
+    db = get_db()
+
+    # Load participants assigned to this meeting.
+    participant_rows = db.execute(
+        """
+        SELECT
+            p.id,
+            p.name,
+            p.whatsapp_number,
+            p.email,
+            p.notify_email,
+            p.notify_whatsapp
+        FROM meeting_participants mp
+        JOIN participants p ON p.id = mp.participant_id
+        WHERE mp.meeting_id = ?
+        ORDER BY p.name COLLATE NOCASE ASC, p.id ASC
+        """,
+        (meeting_id,),
+    ).fetchall()
+
+    announcement_post = build_announcement_post(meeting)
+    formatted_date, formatted_time = format_meeting_datetime(
+        meeting["meeting_date"], meeting["meeting_time"]
+    )
+    email_subject = f"{meeting['meeting_type']}: {meeting['title']}"
+
+    # Attach pre-filled WhatsApp (wa.me) and Email (mailto:) links to each participant.
+    participant_cards = []
+    for row in participant_rows:
+        participant_cards.append(
+            {
+                "id": row["id"],
+                "name": row["name"],
+                "whatsapp_number": row["whatsapp_number"],
+                "email": row["email"],
+                "notify_email": row["notify_email"],
+                "notify_whatsapp": row["notify_whatsapp"],
+                "whatsapp_link": build_whatsapp_link(
+                    row["whatsapp_number"], announcement_post
+                ),
+                "email_link": build_mailto_link(
+                    row["email"], email_subject, announcement_post
+                ),
+            }
+        )
+
+    return render_template(
+        "meeting_detail.html",
+        meeting=meeting,
+        formatted_date=formatted_date,
+        formatted_time=formatted_time,
+        announcement_post=announcement_post,
+        participants=participant_cards,
+    )
+
+
+@app.route("/meetings/<int:meeting_id>/ics")
+@login_required
+def download_meeting_ics(meeting_id):
+    """Generate and return a downloadable .ics calendar file for the meeting."""
+    meeting = get_meeting_or_404(meeting_id)
+    announcement_post = build_announcement_post(meeting)
+    ics_content = build_ics_content(meeting, announcement_post)
+
+    # Create a safe filename slug from the meeting title.
+    slug = re.sub(r"[^a-z0-9]+", "-", meeting["title"].lower()).strip("-")
+    filename = f"meeting-{meeting['id']}-{slug or 'event'}.ics"
+
+    return Response(
+        ics_content,
+        mimetype="text/calendar; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 

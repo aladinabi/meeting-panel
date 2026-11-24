@@ -26,6 +26,7 @@
                     <th>Date &amp; Time</th>
                     <th>Platform &amp; Link</th>
                     <th>Participants</th>
+                    <th>Actions</th>
                 </tr>
             </thead>
             <tbody>
@@ -34,7 +35,11 @@
                     <tr>
                         <td>
                             <span class="badge">{{ meeting.meeting_type }}</span>
-                            <div class="meeting-title">{{ meeting.title }}</div>
+                            <div class="meeting-title">
+                                <a href="{{ url_for('meeting_detail', meeting_id=meeting.id) }}" class="title-link">
+                                    {{ meeting.title }}
+                                </a>
+                            </div>
                             {% if meeting.agenda %}
                                 <div class="meeting-agenda">{{ meeting.agenda }}</div>
                             {% endif %}
@@ -66,6 +71,11 @@
                             {% else %}
                                 <span class="cell-muted">—</span>
                             {% endif %}
+                        </td>
+                        <td>
+                            <a href="{{ url_for('meeting_detail', meeting_id=meeting.id) }}" class="btn btn-secondary btn-sm">
+                                Open
+                            </a>
                         </td>
                     </tr>
                 {% endfor %}
