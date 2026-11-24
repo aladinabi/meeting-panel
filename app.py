@@ -1340,5 +1340,18 @@ with app.app_context():
     init_db()
 
 if __name__ == "__main__":
-    # Start the Flask development server on http://127.0.0.1:5000
-    app.run(debug=True)
+    # Read the port from the PORT environment variable (Render sets this; default to 5000 locally).
+    port = int(os.environ.get("PORT") or 5000)
+
+    # Keep debug mode off in production; enable it locally only with FLASK_DEBUG=true.
+    is_production = (
+        bool(os.environ.get("RENDER"))
+        or os.environ.get("FLASK_ENV", "").lower() == "production"
+    )
+    debug = (
+        not is_production
+        and os.environ.get("FLASK_DEBUG", "false").lower() in ("1", "true", "yes")
+    )
+
+    # Bind to 0.0.0.0 so the app is reachable from outside the container on Render.
+    app.run(host="0.0.0.0", port=port, debug=debug)
