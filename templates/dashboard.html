@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+
+{% block title %}Dashboard — Meeting Panel{% endblock %}
+
+{% block content %}
+<section class="card">
+    <div class="card-header">
+        <div>
+            <h1>Meetings Dashboard</h1>
+            <p class="muted subtitle">{{ meetings|length }} scheduled</p>
+        </div>
+
+        <!-- Primary navigation and create meeting action -->
+        <div class="header-actions">
+            <a href="{{ url_for('list_participants') }}" class="btn btn-secondary">Participants</a>
+            <a href="{{ url_for('create_meeting') }}" class="btn btn-primary">Create Meeting</a>
+        </div>
+    </div>
+
+    <!-- Display meetings table when rows exist, otherwise show an empty state -->
+    {% if meetings %}
+        <table class="meetings-table">
+            <thead>
+                <tr>
+                    <th>Meeting</th>
+                    <th>Date &amp; Time</th>
+                    <th>Platform &amp; Link</th>
+                    <th>Participants</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for meeting in meetings %}
+                    {% set attendees = participants_by_meeting.get(meeting.id, []) %}
+                    <tr>
+                        <td>
+                            <span class="badge">{{ meeting.meeting_type }}</span>
+                            <div class="meeting-title">{{ meeting.title }}</div>
+                            {% if meeting.agenda %}
+                                <div class="meeting-agenda">{{ meeting.agenda }}</div>
+                            {% endif %}
+                        </td>
+                        <td>
+                            <div>{{ meeting.meeting_date }}</div>
+                            <div class="cell-muted">{{ meeting.meeting_time }} ({{ meeting.duration }} min)</div>
+                        </td>
+                        <td>
+                            <div>{{ meeting.platform }}</div>
+                            {% if meeting.meeting_link %}
+                                {% if meeting.meeting_link.startswith(('http://', 'https://')) %}
+                                    <a
+                                        href="{{ meeting.meeting_link }}"
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        class="text-link"
+                                    >
+                                        Join Link
+                                    </a>
+                                {% else %}
+                                    <div class="cell-muted">{{ meeting.meeting_link }}</div>
+                                {% endif %}
+                            {% endif %}
+                        </td>
+                        <td>
+                            {% if attendees %}
+                                {{ attendees | join(", ") }}
+                            {% else %}
+                                <span class="cell-muted">—</span>
+                            {% endif %}
+                        </td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    {% else %}
+        <div class="empty-state">
+            <p>No meetings scheduled yet.</p>
+            <div class="actions center-actions">
+                <a href="{{ url_for('create_meeting') }}" class="btn btn-primary">Create First Meeting</a>
+            </div>
+        </div>
+    {% endif %}
+</section>
+{% endblock %}

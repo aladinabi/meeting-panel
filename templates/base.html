@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}Meeting Panel{% endblock %}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <!-- Top navigation bar shared across all pages -->
+    <header class="topbar">
+        <div class="container topbar-inner">
+            <a class="brand" href="{{ url_for('index') }}">Meeting Panel</a>
+
+            <!-- Show Logout button only when the admin is signed in -->
+            {% if session.get('is_admin') %}
+            <form method="post" action="{{ url_for('logout') }}">
+                <button type="submit" class="btn btn-secondary">Log Out</button>
+            </form>
+            {% endif %}
+        </div>
+    </header>
+
+    <main class="container">
+        <!-- Flash notifications (e.g., login errors or logout confirmation) -->
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% if messages %}
+                <div class="flash-list">
+                    {% for category, message in messages %}
+                        <div class="flash flash-{{ category }}">{{ message }}</div>
+                    {% endfor %}
+                </div>
+            {% endif %}
+        {% endwith %}
+
+        <!-- Page-specific content goes here -->
+        {% block content %}{% endblock %}
+    </main>
+</body>
+</html>

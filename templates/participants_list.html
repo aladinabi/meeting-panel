@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+
+{% block title %}Participants — Meeting Panel{% endblock %}
+
+{% block content %}
+<section class="card">
+    <div class="card-header">
+        <div>
+            <h1>Participants</h1>
+            <p class="muted subtitle">{{ participants|length }} total</p>
+        </div>
+
+        <!-- Navigation and participant actions -->
+        <div class="header-actions">
+            <a href="{{ url_for('dashboard') }}" class="btn btn-secondary">Dashboard</a>
+            <a href="{{ url_for('import_participants') }}" class="btn btn-secondary">Import CSV</a>
+            <a href="{{ url_for('add_participant') }}" class="btn btn-primary">Add Participant</a>
+        </div>
+    </div>
+
+    {% if participants %}
+        <table class="meetings-table">
+            <thead>
+                <tr>
+                    <th>Name</th>
+                    <th>WhatsApp</th>
+                    <th>Email</th>
+                    <th>Notifications</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for p in participants %}
+                    <tr>
+                        <td>{{ p.name }}</td>
+                        <td>{{ p.whatsapp_number or "—" }}</td>
+                        <td>{{ p.email or "—" }}</td>
+                        <td>
+                            <span class="pill {{ 'pill-on' if p.notify_email else 'pill-off' }}">
+                                Email: {{ "On" if p.notify_email else "Off" }}
+                            </span>
+                            <span class="pill {{ 'pill-on' if p.notify_whatsapp else 'pill-off' }}">
+                                WhatsApp: {{ "On" if p.notify_whatsapp else "Off" }}
+                            </span>
+                        </td>
+                        <td>
+                            <div class="actions">
+                                <a href="{{ url_for('edit_participant', participant_id=p.id) }}" class="btn btn-secondary btn-sm">Edit</a>
+                                <a href="{{ url_for('delete_participant', participant_id=p.id) }}" class="btn btn-danger btn-sm">Delete</a>
+                            </div>
+                        </td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    {% else %}
+        <div class="empty-state">
+            <p>No participants added yet.</p>
+            <div class="actions center-actions">
+                <a href="{{ url_for('add_participant') }}" class="btn btn-primary">Add First Participant</a>
+                <a href="{{ url_for('import_participants') }}" class="btn btn-secondary">Import CSV</a>
+            </div>
+        </div>
+    {% endif %}
+</section>
+{% endblock %}

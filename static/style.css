@@ -1,0 +1,386 @@
+/* Base page layout and typography */
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background-color: #f5f7fa;
+    color: #1f2937;
+    line-height: 1.5;
+}
+
+.container {
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 0 1rem;
+}
+
+/* Top navigation bar */
+.topbar {
+    background-color: #ffffff;
+    border-bottom: 1px solid #e5e7eb;
+    margin-bottom: 2rem;
+}
+
+.topbar-inner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 60px;
+}
+
+.brand {
+    font-size: 1.1rem;
+    font-weight: 600;
+    color: #111827;
+    text-decoration: none;
+}
+
+/* Card container */
+.card {
+    background-color: #ffffff;
+    border: 1px solid #e5e7eb;
+    border-radius: 8px;
+    padding: 1.5rem;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.login-card {
+    max-width: 400px;
+    margin: 3rem auto 0;
+}
+
+.form-card {
+    max-width: 560px;
+    margin: 0 auto;
+}
+
+.card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-wrap: wrap;
+    margin-bottom: 1rem;
+}
+
+.header-actions,
+.actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.center-actions {
+    justify-content: center;
+    margin-top: 1rem;
+}
+
+.form-actions {
+    margin-top: 0.75rem;
+}
+
+h1 {
+    margin: 0;
+    font-size: 1.4rem;
+}
+
+.muted {
+    color: #6b7280;
+    font-size: 0.95rem;
+    margin-top: 0.4rem;
+    margin-bottom: 1.25rem;
+}
+
+.subtitle {
+    margin: 0.2rem 0 0;
+}
+
+.badge {
+    font-size: 0.85rem;
+    background-color: #eff6ff;
+    color: #1d4ed8;
+    padding: 0.25rem 0.6rem;
+    border-radius: 999px;
+    font-weight: 500;
+}
+
+/* Forms and buttons */
+.form-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+}
+
+label {
+    font-size: 0.9rem;
+    font-weight: 500;
+}
+
+input[type="password"],
+input[type="text"],
+input[type="email"],
+input[type="tel"],
+input[type="url"],
+input[type="date"],
+input[type="time"],
+input[type="file"],
+select,
+textarea {
+    padding: 0.6rem 0.75rem;
+    border: 1px solid #d1d5db;
+    border-radius: 6px;
+    font-size: 1rem;
+    font-family: inherit;
+    background-color: #ffffff;
+}
+
+input[type="password"]:focus,
+input[type="text"]:focus,
+input[type="email"]:focus,
+input[type="tel"]:focus,
+input[type="url"]:focus,
+input[type="date"]:focus,
+input[type="time"]:focus,
+select:focus,
+textarea:focus {
+    outline: none;
+    border-color: #2563eb;
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
+}
+
+.form-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.75rem;
+}
+
+.form-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+}
+
+.field-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    margin-top: 0.25rem;
+}
+
+.participant-checklist {
+    max-height: 220px;
+    overflow-y: auto;
+}
+
+.participant-meta {
+    color: #6b7280;
+    font-size: 0.85rem;
+}
+
+/* Notification toggle checkboxes */
+.checkbox-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin-top: 0.5rem;
+    padding: 0.75rem;
+    background-color: #f9fafb;
+    border: 1px solid #e5e7eb;
+    border-radius: 6px;
+}
+
+.checkbox-label {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-weight: 400;
+    cursor: pointer;
+}
+
+.btn {
+    display: inline-block;
+    padding: 0.55rem 1rem;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    font-size: 0.95rem;
+    font-weight: 500;
+    cursor: pointer;
+    text-decoration: none;
+}
+
+.btn-sm {
+    padding: 0.35rem 0.7rem;
+    font-size: 0.85rem;
+}
+
+.btn-primary {
+    background-color: #2563eb;
+    color: #ffffff;
+}
+
+.btn-primary:hover {
+    background-color: #1d4ed8;
+}
+
+.btn-secondary {
+    background-color: #ffffff;
+    color: #374151;
+    border-color: #d1d5db;
+}
+
+.btn-secondary:hover {
+    background-color: #f9fafb;
+}
+
+.btn-danger {
+    background-color: #dc2626;
+    color: #ffffff;
+}
+
+.btn-danger:hover {
+    background-color: #b91c1c;
+}
+
+/* Flash messages */
+.flash-list {
+    margin-bottom: 1rem;
+}
+
+.flash {
+    padding: 0.75rem 1rem;
+    border-radius: 6px;
+    font-size: 0.95rem;
+    margin-bottom: 0.5rem;
+}
+
+.flash-error {
+    background-color: #fef2f2;
+    color: #b91c1c;
+    border: 1px solid #fecaca;
+}
+
+.flash-info {
+    background-color: #eff6ff;
+    color: #1e40af;
+    border: 1px solid #bfdbfe;
+}
+
+.flash-success {
+    background-color: #ecfdf5;
+    color: #065f46;
+    border: 1px solid #a7f3d0;
+}
+
+/* Status pills for notification toggles */
+.pill {
+    display: inline-block;
+    font-size: 0.78rem;
+    padding: 0.2rem 0.5rem;
+    border-radius: 999px;
+    font-weight: 500;
+    margin-right: 0.25rem;
+    margin-bottom: 0.2rem;
+}
+
+.pill-on {
+    background-color: #ecfdf5;
+    color: #065f46;
+}
+
+.pill-off {
+    background-color: #f3f4f6;
+    color: #6b7280;
+}
+
+/* Code snippet and participant detail list */
+.code-block {
+    background-color: #f9fafb;
+    border: 1px solid #e5e7eb;
+    border-radius: 6px;
+    padding: 0.75rem;
+    font-size: 0.85rem;
+    overflow-x: auto;
+    margin: 0 0 1.25rem;
+}
+
+.detail-list {
+    display: grid;
+    grid-template-columns: 140px 1fr;
+    gap: 0.5rem 1rem;
+    background-color: #f9fafb;
+    border: 1px solid #e5e7eb;
+    border-radius: 6px;
+    padding: 1rem;
+    margin: 0 0 1.25rem;
+}
+
+.detail-list dt {
+    font-weight: 600;
+    color: #4b5563;
+}
+
+.detail-list dd {
+    margin: 0;
+}
+
+/* Meetings table and empty state */
+.meetings-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 0.5rem;
+}
+
+.meetings-table th,
+.meetings-table td {
+    text-align: left;
+    vertical-align: top;
+    padding: 0.75rem;
+    border-bottom: 1px solid #e5e7eb;
+}
+
+.meeting-title {
+    font-weight: 600;
+    margin-top: 0.35rem;
+}
+
+.meeting-agenda {
+    color: #4b5563;
+    font-size: 0.9rem;
+    margin-top: 0.2rem;
+    white-space: pre-line;
+}
+
+.cell-muted {
+    color: #6b7280;
+    font-size: 0.9rem;
+}
+
+.text-link {
+    color: #2563eb;
+    font-size: 0.9rem;
+    text-decoration: none;
+}
+
+.text-link:hover {
+    text-decoration: underline;
+}
+
+.meetings-table th {
+    font-size: 0.85rem;
+    text-transform: uppercase;
+    color: #6b7280;
+    background-color: #f9fafb;
+}
+
+.empty-state {
+    text-align: center;
+    padding: 2.5rem 1rem;
+    color: #6b7280;
+    border: 1px dashed #d1d5db;
+    border-radius: 6px;
+    margin-top: 0.5rem;
+}

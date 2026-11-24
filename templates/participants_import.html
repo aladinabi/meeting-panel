@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+
+{% block title %}Import Participants CSV — Meeting Panel{% endblock %}
+
+{% block content %}
+<section class="card form-card">
+    <div class="card-header">
+        <h1>Import Participants (CSV)</h1>
+        <a href="{{ url_for('list_participants') }}" class="btn btn-secondary btn-sm">Back to List</a>
+    </div>
+
+    <p class="muted">
+        Upload a UTF-8 CSV file with a <code>name</code> column. Optional columns:
+        <code>whatsapp_number</code>, <code>email</code>, <code>notify_email</code>,
+        and <code>notify_whatsapp</code> (use <code>true/false</code>, <code>yes/no</code>, or <code>1/0</code>).
+    </p>
+
+    <!-- Example CSV structure -->
+    <pre class="code-block">name,whatsapp_number,email,notify_email,notify_whatsapp
+Alice Smith,+15551234567,alice@example.com,true,true
+Bob Jones,+15559876543,bob@example.com,yes,no</pre>
+
+    <!-- Multipart form required for file uploads -->
+    <form method="post" enctype="multipart/form-data" class="form-stack">
+        <label for="csv_file">CSV File *</label>
+        <input
+            type="file"
+            id="csv_file"
+            name="csv_file"
+            accept=".csv,text/csv"
+            required
+        >
+
+        <div class="actions form-actions">
+            <button type="submit" class="btn btn-primary">Import CSV</button>
+            <a href="{{ url_for('list_participants') }}" class="btn btn-secondary">Cancel</a>
+        </div>
+    </form>
+</section>
+{% endblock %}

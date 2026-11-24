@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+
+{% block title %}{{ "Edit Participant" if mode == "edit" else "Add Participant" }} — Meeting Panel{% endblock %}
+
+{% block content %}
+<section class="card form-card">
+    <div class="card-header">
+        <h1>{{ "Edit Participant" if mode == "edit" else "Add Participant" }}</h1>
+        <a href="{{ url_for('list_participants') }}" class="btn btn-secondary btn-sm">Back to List</a>
+    </div>
+
+    <!-- Shared form for creating or updating a participant -->
+    <form method="post" class="form-stack">
+        <label for="name">Name *</label>
+        <input
+            type="text"
+            id="name"
+            name="name"
+            value="{{ participant.name }}"
+            placeholder="Full name"
+            required
+            autofocus
+        >
+
+        <label for="whatsapp_number">WhatsApp Number</label>
+        <input
+            type="tel"
+            id="whatsapp_number"
+            name="whatsapp_number"
+            value="{{ participant.whatsapp_number }}"
+            placeholder="+15551234567"
+        >
+
+        <label for="email">Email</label>
+        <input
+            type="email"
+            id="email"
+            name="email"
+            value="{{ participant.email }}"
+            placeholder="name@example.com"
+        >
+
+        <!-- Notification channel toggles stored as 1 (checked) or 0 (unchecked) -->
+        <div class="checkbox-group">
+            <label class="checkbox-label">
+                <input
+                    type="checkbox"
+                    name="notify_email"
+                    value="1"
+                    {% if participant.notify_email %}checked{% endif %}
+                >
+                Notify by Email
+            </label>
+
+            <label class="checkbox-label">
+                <input
+                    type="checkbox"
+                    name="notify_whatsapp"
+                    value="1"
+                    {% if participant.notify_whatsapp %}checked{% endif %}
+                >
+                Notify by WhatsApp
+            </label>
+        </div>
+
+        <div class="actions form-actions">
+            <button type="submit" class="btn btn-primary">
+                {{ "Save Changes" if mode == "edit" else "Add Participant" }}
+            </button>
+            <a href="{{ url_for('list_participants') }}" class="btn btn-secondary">Cancel</a>
+        </div>
+    </form>
+</section>
+{% endblock %}

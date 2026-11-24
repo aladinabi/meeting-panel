@@ -1,0 +1,33 @@
+# Meeting Panel
+
+A minimal admin-only meeting scheduling web app built with Python Flask and SQLite.
+
+## Project Structure
+
+- `app.py` — Flask app, SQLite helpers (`meetings`, `participants`, and `meeting_participants` tables), single-password admin auth, dashboard route, meeting creation route, and participant CRUD + CSV import routes.
+- `templates/base.html` — Shared page layout, header, and flash messages.
+- `templates/login.html` — Single-password admin login page.
+- `templates/dashboard.html` — Admin dashboard listing scheduled meetings with links to create meetings and manage participants.
+- `templates/meeting_form.html` — Create Meeting form with type, duration, platform, link, agenda, and participant checkboxes.
+- `templates/participants_list.html` — List of participants with notification toggles and edit/delete links.
+- `templates/participant_form.html` — Add/edit participant form.
+- `templates/participant_delete.html` — Delete confirmation page.
+- `templates/participants_import.html` — CSV upload page for bulk importing participants.
+- `static/style.css` — Minimal styling.
+- `requirements.txt` — Python dependencies.
+
+## Quick Start
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+# Optional: override the default password (admin123) and secret key
+export ADMIN_PASSWORD="your-strong-password"
+export SECRET_KEY="your-random-secret-key"
+
+python app.py
+```
+
+Open `http://127.0.0.1:5000` in your browser and log in with the admin password.
