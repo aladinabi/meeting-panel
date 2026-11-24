@@ -9,7 +9,7 @@ A minimal admin-only meeting scheduling web app built with Python Flask and SQLi
 - `templates/base.html` — Shared page layout, header, and flash messages.
 - `templates/login.html` — Single-password admin login page.
 - `templates/dashboard.html` — Admin dashboard listing upcoming meetings (hiding cancelled meetings in a collapsed section) with Edit, Duplicate, and Cancel actions.
-- `templates/meeting_form.html` — Shared Create, Edit, and Duplicate meeting form with type, duration, platform, link, agenda, and participant checkboxes.
+- `templates/meeting_form.html` — Shared Create, Edit, and Duplicate meeting form with type, duration, platform (`Google Meet` default with manual link, or `Jitsi Meet` with auto-generated link), agenda, and participant checkboxes.
 - `templates/meeting_detail.html` — Meeting detail page with cancellation status banner, Edit/Duplicate/Cancel actions, auto-generated English announcement post, Copy Post button, Download ICS button (with 1-day and 30-minute `VALARM` reminders), Send Email via Gmail SMTP with per-person Sent/Failed status, and per-participant WhatsApp (`wa.me`) and Email (`mailto:`) links.
 - `templates/participants_list.html` — List of participants with notification toggles and edit/delete links.
 - `templates/participant_form.html` — Add/edit participant form.

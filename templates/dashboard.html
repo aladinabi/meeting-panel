@@ -3,103 +3,130 @@
 {% block title %}Dashboard — Meeting Panel{% endblock %}
 
 {% block content %}
+<!-- Top summary cards: 3 columns side-by-side on wide screens, stacked only on narrow phones -->
+<section class="stats-grid" aria-label="Dashboard summary">
+    <div class="stat-card stat-card-total">
+        <div class="stat-label">Total Meetings</div>
+        <div class="stat-value">{{ meetings|length + cancelled_meetings|length }}</div>
+    </div>
+
+    <div class="stat-card stat-card-upcoming">
+        <div class="stat-label">Upcoming</div>
+        <div class="stat-value">{{ meetings|length }}</div>
+    </div>
+
+    <div class="stat-card stat-card-participants">
+        <div class="stat-label">Total Participants</div>
+        <div class="stat-value">{{ total_participants }}</div>
+    </div>
+</section>
+
 <section class="card">
     <div class="card-header">
-        <div>
-            <h1>Upcoming Meetings</h1>
-            <p class="muted subtitle">{{ meetings|length }} upcoming</p>
-        </div>
+        <h1>Upcoming Meetings</h1>
 
         <!-- Primary navigation and create meeting action -->
         <div class="header-actions">
-            <a href="{{ url_for('list_participants') }}" class="btn btn-secondary">Participants</a>
-            <a href="{{ url_for('create_meeting') }}" class="btn btn-primary">Create Meeting</a>
+            <a href="{{ url_for('list_participants') }}" class="btn btn-secondary btn-sm">Participants</a>
+            <a href="{{ url_for('create_meeting') }}" class="btn btn-primary btn-sm">Create Meeting</a>
         </div>
     </div>
 
-    <!-- Display upcoming (non-cancelled) meetings table, or an empty state -->
+    <!-- Compact meeting cards with client-side search, or an empty state -->
     {% if meetings %}
-        <table class="meetings-table">
-            <thead>
-                <tr>
-                    <th>Meeting</th>
-                    <th>Date &amp; Time</th>
-                    <th>Platform &amp; Link</th>
-                    <th>Participants</th>
-                    <th>Actions</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for meeting in meetings %}
-                    {% set attendees = participants_by_meeting.get(meeting.id, []) %}
-                    <tr>
-                        <td>
-                            <span class="badge">{{ meeting.meeting_type }}</span>
-                            <div class="meeting-title">
-                                <a href="{{ url_for('meeting_detail', meeting_id=meeting.id) }}" class="title-link">
-                                    {{ meeting.title }}
-                                </a>
-                            </div>
-                            {% if meeting.agenda %}
-                                <div class="meeting-agenda">{{ meeting.agenda }}</div>
-                            {% endif %}
-                        </td>
-                        <td>
-                            <div>{{ meeting.meeting_date }}</div>
-                            <div class="cell-muted">{{ meeting.meeting_time }} ({{ meeting.duration }} min)</div>
-                        </td>
-                        <td>
-                            <div>{{ meeting.platform }}</div>
+        <div class="table-toolbar">
+            <input
+                type="search"
+                id="meeting-search"
+                class="search-input"
+                placeholder="Search meetings by title, type, date, platform, or participant..."
+                aria-label="Search meetings"
+            >
+            <span id="search-count" class="search-count">
+                {{ meetings|length }} of {{ meetings|length }}
+            </span>
+        </div>
+
+        <div class="meeting-list" id="meetings-list">
+            {% for meeting in meetings %}
+                {% set attendees = participants_by_meeting.get(meeting.id, []) %}
+                {% set type_slug = meeting.meeting_type|lower|replace(' ', '-') %}
+                <article
+                    class="meeting-card"
+                    data-search="{{ (meeting.meeting_type ~ ' ' ~ meeting.title ~ ' ' ~ meeting.meeting_date ~ ' ' ~ meeting.meeting_time ~ ' ' ~ meeting.platform ~ ' ' ~ meeting.agenda ~ ' ' ~ (attendees | join(' '))) | lower }}"
+                >
+                    <!-- Row 1: Meeting type badge + clickable title (and brief agenda if present) -->
+                    <div class="meeting-card-head">
+                        <span class="badge badge-{{ type_slug }}">{{ meeting.meeting_type }}</span>
+                        <a href="{{ url_for('meeting_detail', meeting_id=meeting.id) }}" class="title-link meeting-card-title">
+                            {{ meeting.title }}
+                        </a>
+                    </div>
+                    {% if meeting.agenda %}
+                        <div class="meeting-agenda">{{ meeting.agenda }}</div>
+                    {% endif %}
+
+                    <!-- Row 2: Date/time and platform/link on the same row -->
+                    <div class="card-row meeting-meta-row">
+                        <span class="meta-item">
+                            {{ meeting.meeting_date }} · {{ meeting.meeting_time }} ({{ meeting.duration }}m)
+                        </span>
+                        <span class="meta-item">
+                            {{ meeting.platform }}
                             {% if meeting.meeting_link %}
                                 {% if meeting.meeting_link.startswith(('http://', 'https://')) %}
-                                    <a
+                                    · <a
                                         href="{{ meeting.meeting_link }}"
                                         target="_blank"
                                         rel="noopener noreferrer"
                                         class="text-link"
-                                    >
-                                        Join Link
-                                    </a>
+                                    >Join Link</a>
                                 {% else %}
-                                    <div class="cell-muted">{{ meeting.meeting_link }}</div>
+                                    · <span class="cell-muted">{{ meeting.meeting_link }}</span>
                                 {% endif %}
                             {% endif %}
-                        </td>
-                        <td>
+                        </span>
+                    </div>
+
+                    <!-- Row 3: Participants and small inline actions on the same row -->
+                    <div class="card-row meeting-foot-row">
+                        <span class="cell-muted participants-inline">
                             {% if attendees %}
                                 {{ attendees | join(", ") }}
                             {% else %}
-                                <span class="cell-muted">—</span>
+                                No participants
                             {% endif %}
-                        </td>
-                        <td>
-                            <!-- Edit, Duplicate, and Cancel actions for each upcoming meeting -->
-                            <div class="actions">
-                                <a href="{{ url_for('edit_meeting', meeting_id=meeting.id) }}" class="btn btn-secondary btn-sm">
-                                    Edit
-                                </a>
-                                <a href="{{ url_for('duplicate_meeting', meeting_id=meeting.id) }}" class="btn btn-secondary btn-sm">
-                                    Duplicate
-                                </a>
-                                <form
-                                    method="post"
-                                    action="{{ url_for('cancel_meeting', meeting_id=meeting.id) }}"
-                                    class="inline-form"
-                                    onsubmit="return confirm('Cancel this meeting?');"
-                                >
-                                    <button type="submit" class="btn btn-danger btn-sm">Cancel</button>
-                                </form>
-                            </div>
-                        </td>
-                    </tr>
-                {% endfor %}
-            </tbody>
-        </table>
+                        </span>
+
+                        <div class="actions-inline">
+                            <a href="{{ url_for('edit_meeting', meeting_id=meeting.id) }}" class="btn btn-secondary btn-xs">
+                                Edit
+                            </a>
+                            <a href="{{ url_for('duplicate_meeting', meeting_id=meeting.id) }}" class="btn btn-secondary btn-xs">
+                                Duplicate
+                            </a>
+                            <form
+                                method="post"
+                                action="{{ url_for('cancel_meeting', meeting_id=meeting.id) }}"
+                                class="inline-form"
+                                onsubmit="return confirm('Cancel this meeting?');"
+                            >
+                                <button type="submit" class="btn btn-danger btn-xs">Cancel</button>
+                            </form>
+                        </div>
+                    </div>
+                </article>
+            {% endfor %}
+        </div>
+
+        <div id="no-search-results" class="empty-state" hidden>
+            <p>No meetings match your search.</p>
+        </div>
     {% else %}
         <div class="empty-state">
             <p>No upcoming meetings scheduled yet.</p>
             <div class="actions center-actions">
-                <a href="{{ url_for('create_meeting') }}" class="btn btn-primary">Create First Meeting</a>
+                <a href="{{ url_for('create_meeting') }}" class="btn btn-primary btn-sm">Create First Meeting</a>
             </div>
         </div>
     {% endif %}
@@ -112,45 +139,67 @@
         Cancelled Meetings ({{ cancelled_meetings|length }})
     </summary>
     <div class="card cancelled-card">
-        <table class="meetings-table">
-            <thead>
-                <tr>
-                    <th>Meeting</th>
-                    <th>Original Date &amp; Time</th>
-                    <th>Actions</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for meeting in cancelled_meetings %}
-                    <tr>
-                        <td>
-                            <span class="badge">{{ meeting.meeting_type }}</span>
-                            <span class="badge badge-cancelled">Cancelled</span>
-                            <div class="meeting-title">
-                                <a href="{{ url_for('meeting_detail', meeting_id=meeting.id) }}" class="title-link">
-                                    {{ meeting.title }}
-                                </a>
-                            </div>
-                        </td>
-                        <td>
-                            <div>{{ meeting.meeting_date }}</div>
-                            <div class="cell-muted">{{ meeting.meeting_time }} ({{ meeting.duration }} min)</div>
-                        </td>
-                        <td>
-                            <div class="actions">
-                                <a href="{{ url_for('edit_meeting', meeting_id=meeting.id) }}" class="btn btn-secondary btn-sm">
-                                    Edit
-                                </a>
-                                <a href="{{ url_for('duplicate_meeting', meeting_id=meeting.id) }}" class="btn btn-secondary btn-sm">
-                                    Duplicate
-                                </a>
-                            </div>
-                        </td>
-                    </tr>
-                {% endfor %}
-            </tbody>
-        </table>
+        <div class="meeting-list">
+            {% for meeting in cancelled_meetings %}
+                {% set type_slug = meeting.meeting_type|lower|replace(' ', '-') %}
+                <article class="meeting-card meeting-card-cancelled">
+                    <div class="meeting-card-head">
+                        <span class="badge badge-{{ type_slug }}">{{ meeting.meeting_type }}</span>
+                        <span class="badge badge-cancelled">Cancelled</span>
+                        <a href="{{ url_for('meeting_detail', meeting_id=meeting.id) }}" class="title-link meeting-card-title">
+                            {{ meeting.title }}
+                        </a>
+                    </div>
+                    <div class="card-row meeting-foot-row">
+                        <span class="cell-muted">
+                            {{ meeting.meeting_date }} · {{ meeting.meeting_time }} ({{ meeting.duration }}m) · {{ meeting.platform }}
+                        </span>
+                        <div class="actions-inline">
+                            <a href="{{ url_for('edit_meeting', meeting_id=meeting.id) }}" class="btn btn-secondary btn-xs">
+                                Edit
+                            </a>
+                            <a href="{{ url_for('duplicate_meeting', meeting_id=meeting.id) }}" class="btn btn-secondary btn-xs">
+                                Duplicate
+                            </a>
+                        </div>
+                    </div>
+                </article>
+            {% endfor %}
+        </div>
     </div>
 </details>
 {% endif %}
+
+<!-- Live client-side search filter for the meetings list -->
+<script>
+    (function () {
+        const searchInput = document.getElementById("meeting-search");
+        const list = document.getElementById("meetings-list");
+        const countEl = document.getElementById("search-count");
+        const emptyEl = document.getElementById("no-search-results");
+        if (!searchInput || !list) return;
+
+        const items = Array.from(list.querySelectorAll(".meeting-card"));
+        const total = items.length;
+
+        searchInput.addEventListener("input", function () {
+            const query = searchInput.value.trim().toLowerCase();
+            let visible = 0;
+
+            items.forEach(function (item) {
+                const haystack = item.getAttribute("data-search") || "";
+                const matched = !query || haystack.indexOf(query) !== -1;
+                item.style.display = matched ? "" : "none";
+                if (matched) visible += 1;
+            });
+
+            if (countEl) {
+                countEl.textContent = visible + " of " + total;
+            }
+            if (emptyEl) {
+                emptyEl.hidden = visible > 0;
+            }
+        });
+    })();
+</script>
 {% endblock %}

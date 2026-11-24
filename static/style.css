@@ -6,77 +6,162 @@
 body {
     margin: 0;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    background-color: #f5f7fa;
-    color: #1f2937;
-    line-height: 1.5;
+    background-color: #f1f5f9;
+    color: #0f172a;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
 }
 
 .container {
-    max-width: 960px;
+    max-width: 1020px;
     margin: 0 auto;
-    padding: 0 1rem;
+    padding: 0 0.85rem;
 }
 
-/* Top navigation bar */
+main.container {
+    padding-bottom: 1.75rem;
+}
+
+/* Sticky dark top navigation bar */
 .topbar {
-    background-color: #ffffff;
-    border-bottom: 1px solid #e5e7eb;
-    margin-bottom: 2rem;
+    position: sticky;
+    top: 0;
+    z-index: 100;
+    background-color: #0f172a;
+    border-bottom: 1px solid #1e293b;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.25);
+    margin-bottom: 1rem;
 }
 
 .topbar-inner {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    height: 60px;
+    gap: 0.75rem;
+    min-height: 52px;
+    padding-top: 0.35rem;
+    padding-bottom: 0.35rem;
 }
 
 .brand {
-    font-size: 1.1rem;
-    font-weight: 600;
-    color: #111827;
+    font-size: 1.08rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: #f8fafc;
     text-decoration: none;
 }
 
-/* Card container */
+.brand:hover {
+    color: #93c5fd;
+}
+
+.topbar .btn-secondary {
+    background-color: rgba(255, 255, 255, 0.08);
+    color: #f8fafc;
+    border-color: rgba(255, 255, 255, 0.22);
+    padding: 0.35rem 0.75rem;
+    font-size: 0.85rem;
+}
+
+.topbar .btn-secondary:hover {
+    background-color: rgba(255, 255, 255, 0.16);
+}
+
+/* Dashboard summary stat cards: 3 columns on wide screens, stacked only on narrow phones */
+.stats-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.55rem;
+    margin-bottom: 0.85rem;
+}
+
+.stat-card {
+    background-color: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-top: 3px solid #2563eb;
+    border-radius: 8px;
+    padding: 0.65rem 0.85rem;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.stat-card-upcoming {
+    border-top-color: #0ea5e9;
+}
+
+.stat-card-participants {
+    border-top-color: #6366f1;
+}
+
+.stat-label {
+    font-size: 0.72rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #64748b;
+}
+
+.stat-value {
+    font-size: 1.55rem;
+    font-weight: 700;
+    line-height: 1.2;
+    color: #0f172a;
+    margin-top: 0.15rem;
+}
+
+/* Main card container (compact padding) */
 .card {
     background-color: #ffffff;
-    border: 1px solid #e5e7eb;
+    border: 1px solid #e2e8f0;
     border-radius: 8px;
-    padding: 1.5rem;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+    padding: 0.85rem 1rem;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
 .login-card {
     max-width: 400px;
-    margin: 3rem auto 0;
+    margin: 2.5rem auto 0;
+    padding: 1.5rem;
 }
 
 .form-card {
     max-width: 560px;
     margin: 0 auto;
+    padding: 1.25rem;
 }
 
 .card-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 1rem;
+    gap: 0.5rem;
     flex-wrap: wrap;
-    margin-bottom: 1rem;
+    margin-bottom: 0.65rem;
 }
 
 .header-actions,
 .actions {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+}
+
+/* Compact inline action row so Edit / Duplicate / Cancel stay small and in one row */
+.actions-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+}
+
+.actions-wrap-sm {
     flex-wrap: wrap;
 }
 
 .center-actions {
     justify-content: center;
-    margin-top: 1rem;
+    margin-top: 0.65rem;
 }
 
 .form-actions {
@@ -85,27 +170,184 @@ body {
 
 h1 {
     margin: 0;
-    font-size: 1.4rem;
+    font-size: 1.2rem;
+    letter-spacing: -0.01em;
+}
+
+h2 {
+    margin: 0;
+    font-size: 1.02rem;
 }
 
 .muted {
-    color: #6b7280;
-    font-size: 0.95rem;
-    margin-top: 0.4rem;
-    margin-bottom: 1.25rem;
+    color: #64748b;
+    font-size: 0.88rem;
+    margin-top: 0.25rem;
+    margin-bottom: 0.75rem;
 }
 
 .subtitle {
-    margin: 0.2rem 0 0;
+    margin: 0.1rem 0 0;
 }
 
+/* Meeting type coloured badges */
 .badge {
-    font-size: 0.85rem;
+    display: inline-flex;
+    align-items: center;
+    font-size: 0.72rem;
+    font-weight: 600;
     background-color: #eff6ff;
     color: #1d4ed8;
-    padding: 0.25rem 0.6rem;
+    border: 1px solid #bfdbfe;
+    padding: 0.12rem 0.48rem;
     border-radius: 999px;
-    font-weight: 500;
+    white-space: nowrap;
+}
+
+.badge-session {
+    background-color: #f3e8ff;
+    color: #6b21a8;
+    border-color: #e9d5ff;
+}
+
+.badge-webinar {
+    background-color: #ccfbf1;
+    color: #115e59;
+    border-color: #99f6e4;
+}
+
+.badge-meeting {
+    background-color: #dbeafe;
+    color: #1d4ed8;
+    border-color: #bfdbfe;
+}
+
+.badge-training-class {
+    background-color: #fef3c7;
+    color: #92400e;
+    border-color: #fde68a;
+}
+
+.badge-cancelled {
+    background-color: #fee2e2;
+    color: #b91c1c;
+    border-color: #fecaca;
+}
+
+/* Search toolbar */
+.table-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 0.6rem;
+}
+
+.search-input {
+    flex: 1 1 240px;
+    max-width: 420px;
+    padding: 0.45rem 0.7rem;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    font-size: 0.9rem;
+    font-family: inherit;
+    background-color: #f8fafc;
+    color: #0f172a;
+}
+
+.search-input:focus {
+    outline: none;
+    background-color: #ffffff;
+    border-color: #2563eb;
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
+}
+
+.search-count {
+    font-size: 0.8rem;
+    color: #64748b;
+    white-space: nowrap;
+}
+
+/* Compact meeting and participant card lists (halved padding and gaps) */
+.meeting-list,
+.participant-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+}
+
+.meeting-card,
+.participant-card {
+    border: 1px solid #e2e8f0;
+    border-radius: 7px;
+    padding: 0.55rem 0.75rem;
+    background-color: #ffffff;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.meeting-card:hover {
+    border-color: #cbd5e1;
+    background-color: #fafcff;
+}
+
+.meeting-card-cancelled {
+    background-color: #fcfcfc;
+}
+
+.meeting-card-head {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+}
+
+.meeting-card-title {
+    font-weight: 600;
+    font-size: 0.96rem;
+}
+
+.meeting-agenda {
+    color: #475569;
+    font-size: 0.84rem;
+    margin-top: 0.2rem;
+    white-space: pre-line;
+}
+
+/* Shared horizontal card row for Date+Platform and Participants+Actions */
+.card-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+}
+
+.meeting-meta-row {
+    margin-top: 0.3rem;
+    font-size: 0.84rem;
+    color: #334155;
+}
+
+.meta-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    flex-wrap: wrap;
+}
+
+.meeting-foot-row {
+    margin-top: 0.35rem;
+    padding-top: 0.35rem;
+    border-top: 1px solid #f1f5f9;
+}
+
+.participants-inline {
+    min-width: 0;
+    flex: 1 1 160px;
+}
+
+.contact-inline {
+    margin-left: 0.35rem;
 }
 
 /* Forms and buttons */
@@ -130,10 +372,11 @@ input[type="time"],
 input[type="file"],
 select,
 textarea {
-    padding: 0.6rem 0.75rem;
-    border: 1px solid #d1d5db;
+    width: 100%;
+    padding: 0.55rem 0.7rem;
+    border: 1px solid #cbd5e1;
     border-radius: 6px;
-    font-size: 1rem;
+    font-size: 0.95rem;
     font-family: inherit;
     background-color: #ffffff;
 }
@@ -177,19 +420,19 @@ textarea:focus {
 }
 
 .participant-meta {
-    color: #6b7280;
-    font-size: 0.85rem;
+    color: #64748b;
+    font-size: 0.84rem;
 }
 
 /* Notification toggle checkboxes */
 .checkbox-group {
     display: flex;
     flex-direction: column;
-    gap: 0.5rem;
-    margin-top: 0.5rem;
-    padding: 0.75rem;
-    background-color: #f9fafb;
-    border: 1px solid #e5e7eb;
+    gap: 0.45rem;
+    margin-top: 0.35rem;
+    padding: 0.65rem;
+    background-color: #f8fafc;
+    border: 1px solid #e2e8f0;
     border-radius: 6px;
 }
 
@@ -202,19 +445,29 @@ textarea:focus {
 }
 
 .btn {
-    display: inline-block;
-    padding: 0.55rem 1rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.5rem 0.9rem;
     border-radius: 6px;
     border: 1px solid transparent;
-    font-size: 0.95rem;
+    font-size: 0.9rem;
     font-weight: 500;
     cursor: pointer;
     text-decoration: none;
+    white-space: nowrap;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .btn-sm {
-    padding: 0.35rem 0.7rem;
-    font-size: 0.85rem;
+    padding: 0.32rem 0.68rem;
+    font-size: 0.83rem;
+}
+
+.btn-xs {
+    padding: 0.2rem 0.52rem;
+    font-size: 0.78rem;
+    line-height: 1.35;
 }
 
 .btn-primary {
@@ -228,12 +481,12 @@ textarea:focus {
 
 .btn-secondary {
     background-color: #ffffff;
-    color: #374151;
-    border-color: #d1d5db;
+    color: #334155;
+    border-color: #cbd5e1;
 }
 
 .btn-secondary:hover {
-    background-color: #f9fafb;
+    background-color: #f8fafc;
 }
 
 .btn-danger {
@@ -245,16 +498,25 @@ textarea:focus {
     background-color: #b91c1c;
 }
 
+.btn-whatsapp {
+    background-color: #16a34a;
+    color: #ffffff;
+}
+
+.btn-whatsapp:hover {
+    background-color: #15803d;
+}
+
 /* Flash messages */
 .flash-list {
-    margin-bottom: 1rem;
+    margin-bottom: 0.75rem;
 }
 
 .flash {
-    padding: 0.75rem 1rem;
+    padding: 0.55rem 0.85rem;
     border-radius: 6px;
-    font-size: 0.95rem;
-    margin-bottom: 0.5rem;
+    font-size: 0.88rem;
+    margin-bottom: 0.4rem;
 }
 
 .flash-error {
@@ -275,15 +537,13 @@ textarea:focus {
     border: 1px solid #a7f3d0;
 }
 
-/* Status pills for notification toggles */
+/* Status pills for notification toggles and email status */
 .pill {
     display: inline-block;
-    font-size: 0.78rem;
-    padding: 0.2rem 0.5rem;
+    font-size: 0.72rem;
+    padding: 0.12rem 0.45rem;
     border-radius: 999px;
     font-weight: 500;
-    margin-right: 0.25rem;
-    margin-bottom: 0.2rem;
 }
 
 .pill-on {
@@ -292,77 +552,88 @@ textarea:focus {
 }
 
 .pill-off {
-    background-color: #f3f4f6;
-    color: #6b7280;
+    background-color: #f1f5f9;
+    color: #64748b;
 }
 
-/* Code snippet and participant detail list */
+.pill-sent {
+    background-color: #dcfce7;
+    color: #166534;
+    margin-left: 0.25rem;
+}
+
+.pill-failed {
+    background-color: #fee2e2;
+    color: #991b1b;
+    margin-left: 0.25rem;
+}
+
+.error-note {
+    color: #b91c1c;
+    font-size: 0.8rem;
+    margin-top: 0.2rem;
+}
+
+/* Code snippet and participant delete detail list */
 .code-block {
-    background-color: #f9fafb;
-    border: 1px solid #e5e7eb;
+    background-color: #f8fafc;
+    border: 1px solid #e2e8f0;
     border-radius: 6px;
-    padding: 0.75rem;
-    font-size: 0.85rem;
+    padding: 0.65rem;
+    font-size: 0.84rem;
     overflow-x: auto;
-    margin: 0 0 1.25rem;
+    margin: 0 0 1rem;
 }
 
 .detail-list {
     display: grid;
     grid-template-columns: 140px 1fr;
-    gap: 0.5rem 1rem;
-    background-color: #f9fafb;
-    border: 1px solid #e5e7eb;
+    gap: 0.4rem 0.85rem;
+    background-color: #f8fafc;
+    border: 1px solid #e2e8f0;
     border-radius: 6px;
-    padding: 1rem;
-    margin: 0 0 1.25rem;
+    padding: 0.75rem;
+    margin: 0 0 1rem;
 }
 
 .detail-list dt {
     font-weight: 600;
-    color: #4b5563;
+    color: #475569;
 }
 
 .detail-list dd {
     margin: 0;
+    word-break: break-word;
 }
 
-/* Meetings table and empty state */
-.meetings-table {
-    width: 100%;
-    border-collapse: collapse;
-    margin-top: 0.5rem;
+/* Compact meeting detail summary box */
+.detail-summary-box {
+    background-color: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    padding: 0.55rem 0.75rem;
+    font-size: 0.88rem;
 }
 
-.meetings-table th,
-.meetings-table td {
-    text-align: left;
-    vertical-align: top;
-    padding: 0.75rem;
-    border-bottom: 1px solid #e5e7eb;
-}
-
-.meeting-title {
-    font-weight: 600;
-    margin-top: 0.35rem;
-}
-
-.meeting-agenda {
-    color: #4b5563;
-    font-size: 0.9rem;
-    margin-top: 0.2rem;
-    white-space: pre-line;
+.detail-agenda {
+    color: #475569;
+    font-size: 0.86rem;
+    margin-top: 0.4rem;
+    padding-top: 0.4rem;
+    border-top: 1px solid #e2e8f0;
 }
 
 .cell-muted {
-    color: #6b7280;
-    font-size: 0.9rem;
+    color: #64748b;
+    font-size: 0.83rem;
 }
 
 .text-link {
     color: #2563eb;
-    font-size: 0.9rem;
+    font-size: 0.84rem;
+    font-weight: 500;
     text-decoration: none;
+    word-break: break-all;
 }
 
 .text-link:hover {
@@ -370,7 +641,7 @@ textarea:focus {
 }
 
 .title-link {
-    color: #111827;
+    color: #0f172a;
     text-decoration: none;
 }
 
@@ -381,14 +652,10 @@ textarea:focus {
 
 /* Meeting detail page sections */
 .section-gap {
-    margin-bottom: 1.5rem;
+    margin-bottom: 0.75rem;
 }
 
 .detail-title {
-    margin-top: 0.45rem;
-}
-
-h2 {
     margin: 0;
     font-size: 1.15rem;
 }
@@ -398,56 +665,27 @@ h2 {
 }
 
 .post-box {
-    background-color: #f9fafb;
-    border: 1px solid #e5e7eb;
+    background-color: #f8fafc;
+    border: 1px solid #e2e8f0;
     border-radius: 6px;
-    padding: 1rem;
+    padding: 0.7rem 0.85rem;
     font-family: inherit;
-    font-size: 0.95rem;
+    font-size: 0.88rem;
     white-space: pre-wrap;
     margin: 0;
-    line-height: 1.55;
-}
-
-/* Participant cards on the meeting detail page */
-.participant-cards {
-    display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
-}
-
-.participant-card {
-    border: 1px solid #e5e7eb;
-    border-radius: 6px;
-    padding: 0.9rem 1rem;
-    background-color: #ffffff;
-}
-
-.participant-card-top {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 0.75rem;
-    flex-wrap: wrap;
+    line-height: 1.5;
+    word-break: break-word;
 }
 
 .participant-name {
     font-weight: 600;
+    font-size: 0.92rem;
 }
 
 .participant-actions {
-    margin-top: 0.75rem;
-    padding-top: 0.75rem;
-    border-top: 1px solid #f3f4f6;
-}
-
-.btn-whatsapp {
-    background-color: #16a34a;
-    color: #ffffff;
-}
-
-.btn-whatsapp:hover {
-    background-color: #15803d;
+    margin-top: 0.35rem;
+    padding-top: 0.35rem;
+    border-top: 1px solid #f1f5f9;
 }
 
 .inline-form {
@@ -455,63 +693,86 @@ h2 {
     margin: 0;
 }
 
-.badge-cancelled {
-    background-color: #fef2f2;
-    color: #b91c1c;
-    margin-left: 0.25rem;
-}
-
 .cancel-banner {
-    margin-bottom: 1rem;
+    margin-bottom: 0.65rem;
 }
 
 /* Collapsible cancelled meetings list on the dashboard */
 .cancelled-section {
-    margin-top: 1.5rem;
+    margin-top: 0.9rem;
 }
 
 .cancelled-summary {
     cursor: pointer;
+    font-size: 0.88rem;
     font-weight: 500;
-    color: #6b7280;
-    margin-bottom: 0.75rem;
+    color: #64748b;
+    margin-bottom: 0.4rem;
 }
 
 .cancelled-card {
-    margin-top: 0.5rem;
-}
-
-/* Email delivery status pills and error text */
-.pill-sent {
-    background-color: #dcfce7;
-    color: #166534;
-    margin-left: 0.4rem;
-}
-
-.pill-failed {
-    background-color: #fee2e2;
-    color: #991b1b;
-    margin-left: 0.4rem;
-}
-
-.error-note {
-    color: #b91c1c;
-    font-size: 0.85rem;
-    margin-top: 0.25rem;
-}
-
-.meetings-table th {
-    font-size: 0.85rem;
-    text-transform: uppercase;
-    color: #6b7280;
-    background-color: #f9fafb;
+    margin-top: 0.35rem;
 }
 
 .empty-state {
     text-align: center;
-    padding: 2.5rem 1rem;
-    color: #6b7280;
-    border: 1px dashed #d1d5db;
-    border-radius: 6px;
-    margin-top: 0.5rem;
+    padding: 1.5rem 0.75rem;
+    color: #64748b;
+    border: 1px dashed #cbd5e1;
+    border-radius: 7px;
+    margin-top: 0.35rem;
+}
+
+.empty-state p {
+    margin: 0;
+}
+
+/* Responsive adjustments for smaller screens */
+@media (max-width: 600px) {
+    .container {
+        padding: 0 0.65rem;
+    }
+
+    .card {
+        padding: 0.7rem 0.75rem;
+    }
+
+    .search-input {
+        max-width: none;
+    }
+
+    .form-row {
+        grid-template-columns: 1fr;
+    }
+
+    .detail-list {
+        grid-template-columns: 1fr;
+        gap: 0.2rem;
+    }
+
+    .contact-inline {
+        display: block;
+        margin-left: 0;
+        margin-top: 0.1rem;
+    }
+}
+
+/* Stack dashboard stat cards only on a narrow phone screen */
+@media (max-width: 480px) {
+    .stats-grid {
+        grid-template-columns: 1fr;
+        gap: 0.45rem;
+    }
+
+    .stat-card {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0.55rem 0.75rem;
+    }
+
+    .stat-value {
+        font-size: 1.35rem;
+        margin-top: 0;
+    }
 }

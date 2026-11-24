@@ -18,6 +18,7 @@ import hmac
 import io
 import os
 import re
+import secrets
 import smtplib
 import sqlite3
 import ssl
@@ -91,7 +92,9 @@ GMAIL_SMTP_PORT = 465
 # Allowed options for the Create Meeting form.
 MEETING_TYPES = ["Session", "Webinar", "Meeting", "Training Class"]
 MEETING_DURATIONS = [30, 45, 60, 120]
+MEETING_PLATFORMS = ["Google Meet", "Jitsi Meet"]
 DEFAULT_PLATFORM = "Google Meet"
+JITSI_PLATFORM = "Jitsi Meet"
 
 
 # ---------------------------------------------------------------------------
@@ -328,17 +331,28 @@ def dashboard():
     for row in participant_rows:
         participants_by_meeting.setdefault(row["meeting_id"], []).append(row["name"])
 
+    # Count all saved participants for the dashboard summary card.
+    total_participants = db.execute(
+        "SELECT COUNT(*) AS count FROM participants"
+    ).fetchone()["count"]
+
     return render_template(
         "dashboard.html",
         meetings=meetings,
         cancelled_meetings=cancelled_meetings,
         participants_by_meeting=participants_by_meeting,
+        total_participants=total_participants,
     )
 
 
 # ---------------------------------------------------------------------------
 # 5. Meeting Creation Helpers & Routes
 # ---------------------------------------------------------------------------
+
+def build_jitsi_link(meeting_id):
+    """Auto-generate a unique Jitsi Meet link for a meeting using its ID."""
+    return f"https://meet.jit.si/MeetingPanel-{meeting_id}-{secrets.token_hex(4)}"
+
 
 def parse_meeting_form(form):
     """Extract and validate fields submitted from the Create Meeting form."""
@@ -349,7 +363,8 @@ def parse_meeting_form(form):
     raw_duration = form.get("duration", "").strip()
     agenda = form.get("agenda", "").strip()
     platform = form.get("platform", "").strip() or DEFAULT_PLATFORM
-    meeting_link = form.get("meeting_link", "").strip()
+    # Manual meeting link applies to Google Meet; Jitsi links are auto-generated on save.
+    meeting_link = "" if platform == JITSI_PLATFORM else form.get("meeting_link", "").strip()
 
     # Convert selected participant checkbox values into integer IDs.
     selected_participant_ids = []
@@ -371,7 +386,7 @@ def parse_meeting_form(form):
         "meeting_time": meeting_time,
         "duration": duration if duration in MEETING_DURATIONS else 60,
         "agenda": agenda,
-        "platform": platform,
+        "platform": platform if platform in MEETING_PLATFORMS else DEFAULT_PLATFORM,
         "meeting_link": meeting_link,
         "participant_ids": selected_participant_ids,
     }
@@ -386,6 +401,8 @@ def parse_meeting_form(form):
         return data, "Meeting time is required."
     if duration not in MEETING_DURATIONS:
         return data, "Please select a valid meeting duration."
+    if platform not in MEETING_PLATFORMS:
+        return data, "Please select a valid meeting platform."
 
     return data, None
 
@@ -489,6 +506,14 @@ def create_meeting():
             )
             meeting_id = cursor.lastrowid
 
+            # Auto-generate the Jitsi Meet link once the meeting ID is assigned.
+            if meeting["platform"] == JITSI_PLATFORM:
+                jitsi_link = build_jitsi_link(meeting_id)
+                db.execute(
+                    "UPDATE meetings SET meeting_link = ? WHERE id = ?",
+                    (jitsi_link, meeting_id),
+                )
+
             valid_participant_ids = {p["id"] for p in participants}
             sync_meeting_participants(
                 meeting_id, meeting["participant_ids"], valid_participant_ids
@@ -505,6 +530,7 @@ def create_meeting():
         participants=participants,
         meeting_types=MEETING_TYPES,
         meeting_durations=MEETING_DURATIONS,
+        meeting_platforms=MEETING_PLATFORMS,
     )
 
 
@@ -525,6 +551,14 @@ def edit_meeting(meeting_id):
         if error:
             flash(error, "error")
         else:
+            # Keep an existing Jitsi link when editing, or auto-generate one if newly switched to Jitsi.
+            if meeting["platform"] == JITSI_PLATFORM:
+                existing_link = existing["meeting_link"] or ""
+                if existing_link.startswith(f"https://meet.jit.si/MeetingPanel-{meeting_id}-"):
+                    meeting["meeting_link"] = existing_link
+                else:
+                    meeting["meeting_link"] = build_jitsi_link(meeting_id)
+
             db = get_db()
             db.execute(
                 """
@@ -568,6 +602,7 @@ def edit_meeting(meeting_id):
         participants=participants,
         meeting_types=MEETING_TYPES,
         meeting_durations=MEETING_DURATIONS,
+        meeting_platforms=MEETING_PLATFORMS,
     )
 
 
@@ -581,6 +616,8 @@ def duplicate_meeting(meeting_id):
     # Copy all fields and selected participants, leaving meeting_date blank to pick a new date.
     meeting = dict(original)
     meeting["meeting_date"] = ""
+    if meeting["platform"] == JITSI_PLATFORM:
+        meeting["meeting_link"] = ""
     meeting["participant_ids"] = get_meeting_participant_ids(meeting_id)
 
     if request.method == "POST":
@@ -619,6 +656,14 @@ def duplicate_meeting(meeting_id):
             )
             new_meeting_id = cursor.lastrowid
 
+            # Auto-generate a fresh Jitsi Meet link for the duplicated meeting.
+            if meeting["platform"] == JITSI_PLATFORM:
+                jitsi_link = build_jitsi_link(new_meeting_id)
+                db.execute(
+                    "UPDATE meetings SET meeting_link = ? WHERE id = ?",
+                    (jitsi_link, new_meeting_id),
+                )
+
             valid_participant_ids = {p["id"] for p in participants}
             sync_meeting_participants(
                 new_meeting_id, meeting["participant_ids"], valid_participant_ids
@@ -635,6 +680,7 @@ def duplicate_meeting(meeting_id):
         participants=participants,
         meeting_types=MEETING_TYPES,
         meeting_durations=MEETING_DURATIONS,
+        meeting_platforms=MEETING_PLATFORMS,
     )
 
 

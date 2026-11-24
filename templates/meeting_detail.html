@@ -3,22 +3,22 @@
 {% block title %}{{ meeting.title }} — Meeting Panel{% endblock %}
 
 {% block content %}
-<!-- Meeting summary card with Edit, Duplicate, Cancel, and ICS download -->
+<!-- Compact meeting summary card with small inline actions -->
 <section class="card section-gap">
     <div class="card-header">
-        <div>
-            <span class="badge">{{ meeting.meeting_type }}</span>
+        <div class="meeting-card-head">
+            <span class="badge badge-{{ meeting.meeting_type|lower|replace(' ', '-') }}">{{ meeting.meeting_type }}</span>
             {% if meeting.status == 'cancelled' %}
                 <span class="badge badge-cancelled">Cancelled</span>
             {% endif %}
             <h1 class="detail-title">{{ meeting.title }}</h1>
         </div>
 
-        <div class="header-actions">
-            <a href="{{ url_for('edit_meeting', meeting_id=meeting.id) }}" class="btn btn-secondary">
+        <div class="actions-inline actions-wrap-sm">
+            <a href="{{ url_for('edit_meeting', meeting_id=meeting.id) }}" class="btn btn-secondary btn-xs">
                 Edit
             </a>
-            <a href="{{ url_for('duplicate_meeting', meeting_id=meeting.id) }}" class="btn btn-secondary">
+            <a href="{{ url_for('duplicate_meeting', meeting_id=meeting.id) }}" class="btn btn-secondary btn-xs">
                 Duplicate
             </a>
             {% if meeting.status != 'cancelled' %}
@@ -28,13 +28,13 @@
                     class="inline-form"
                     onsubmit="return confirm('Cancel this meeting?');"
                 >
-                    <button type="submit" class="btn btn-danger">Cancel</button>
+                    <button type="submit" class="btn btn-danger btn-xs">Cancel</button>
                 </form>
             {% endif %}
-            <a href="{{ url_for('download_meeting_ics', meeting_id=meeting.id) }}" class="btn btn-primary">
+            <a href="{{ url_for('download_meeting_ics', meeting_id=meeting.id) }}" class="btn btn-primary btn-xs">
                 Download ICS
             </a>
-            <a href="{{ url_for('dashboard') }}" class="btn btn-secondary">Back to Dashboard</a>
+            <a href="{{ url_for('dashboard') }}" class="btn btn-secondary btn-xs">Back</a>
         </div>
     </div>
 
@@ -45,46 +45,39 @@
         </div>
     {% endif %}
 
-    <dl class="detail-list">
-        <dt>Date</dt>
-        <dd>{{ formatted_date }}</dd>
-
-        <dt>Time</dt>
-        <dd>{{ formatted_time }} ({{ meeting.duration }} minutes)</dd>
-
-        <dt>Platform</dt>
-        <dd>{{ meeting.platform }}</dd>
-
-        <dt>Meeting Link</dt>
-        <dd>
-            {% if meeting.meeting_link %}
-                {% if meeting.meeting_link.startswith(('http://', 'https://')) %}
-                    <a
-                        href="{{ meeting.meeting_link }}"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="text-link"
-                    >
-                        {{ meeting.meeting_link }}
-                    </a>
-                {% else %}
-                    {{ meeting.meeting_link }}
+    <!-- Compact meeting details: date/time and platform/link on the same row -->
+    <div class="detail-summary-box">
+        <div class="card-row">
+            <span class="meta-item">
+                {{ formatted_date }} · {{ formatted_time }} ({{ meeting.duration }} min)
+            </span>
+            <span class="meta-item">
+                {{ meeting.platform }}
+                {% if meeting.meeting_link %}
+                    {% if meeting.meeting_link.startswith(('http://', 'https://')) %}
+                        · <a
+                            href="{{ meeting.meeting_link }}"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="text-link"
+                        >{{ meeting.meeting_link }}</a>
+                    {% else %}
+                        · <span class="cell-muted">{{ meeting.meeting_link }}</span>
+                    {% endif %}
                 {% endif %}
-            {% else %}
-                <span class="cell-muted">—</span>
-            {% endif %}
-        </dd>
-
-        <dt>Agenda</dt>
-        <dd class="pre-line">{{ meeting.agenda or "—" }}</dd>
-    </dl>
+            </span>
+        </div>
+        {% if meeting.agenda %}
+            <div class="detail-agenda pre-line">{{ meeting.agenda }}</div>
+        {% endif %}
+    </div>
 </section>
 
 <!-- Auto-generated English announcement post with one-click Copy Post button -->
 <section class="card section-gap">
     <div class="card-header">
         <h2>Announcement Post</h2>
-        <button type="button" id="copy-post-btn" class="btn btn-secondary btn-sm">
+        <button type="button" id="copy-post-btn" class="btn btn-secondary btn-xs">
             Copy Post
         </button>
     </div>
@@ -92,13 +85,13 @@
     <pre id="announcement-post" class="post-box">{{ announcement_post }}</pre>
 </section>
 
-<!-- Participants list with Send Email button, Sent/Failed status, and manual share links -->
+<!-- Compact participants list with Send Email button, Sent/Failed status, and manual share links -->
 <section class="card">
     <div class="card-header">
         <div>
             <h2>Participants</h2>
             <p class="muted subtitle">
-                {{ participants|length }} selected · {{ email_enabled_count }} with Notify by Email on
+                {{ participants|length }} selected · {{ email_enabled_count }} with email enabled
             </p>
         </div>
 
@@ -110,7 +103,7 @@
                 class="inline-form"
                 onsubmit="return confirm('Send email to {{ email_enabled_count }} participant(s) with Notify by Email on?');"
             >
-                <button type="submit" class="btn btn-primary">Send Email</button>
+                <button type="submit" class="btn btn-primary btn-sm">Send Email</button>
             </form>
         {% endif %}
     </div>
@@ -119,58 +112,57 @@
         <div class="participant-cards">
             {% for p in participants %}
                 <div class="participant-card">
-                    <div class="participant-card-top">
+                    <!-- Row 1: Name + status + contacts on the left, notification toggles on the right -->
+                    <div class="card-row">
                         <div>
-                            <div class="participant-name">
-                                {{ p.name }}
-                                {% if p.email_status == 'sent' %}
-                                    <span class="pill pill-sent">Sent</span>
-                                {% elif p.email_status == 'failed' %}
-                                    <span class="pill pill-failed">Failed</span>
-                                {% endif %}
-                            </div>
-                            <div class="cell-muted">
-                                {% if p.whatsapp_number %}WhatsApp: {{ p.whatsapp_number }}{% endif %}
-                                {% if p.whatsapp_number and p.email %} · {% endif %}
-                                {% if p.email %}Email: {{ p.email }}{% endif %}
-                                {% if not p.whatsapp_number and not p.email %}No contact details saved{% endif %}
-                            </div>
-                            {% if p.email_status == 'failed' and p.email_error %}
-                                <div class="error-note">{{ p.email_error }}</div>
+                            <span class="participant-name">{{ p.name }}</span>
+                            {% if p.email_status == 'sent' %}
+                                <span class="pill pill-sent">Sent</span>
+                            {% elif p.email_status == 'failed' %}
+                                <span class="pill pill-failed">Failed</span>
                             {% endif %}
+                            <span class="cell-muted contact-inline">
+                                {% if p.whatsapp_number %}{{ p.whatsapp_number }}{% endif %}
+                                {% if p.whatsapp_number and p.email %} · {% endif %}
+                                {% if p.email %}{{ p.email }}{% endif %}
+                            </span>
                         </div>
 
-                        <div>
+                        <div class="actions-inline">
                             <span class="pill {{ 'pill-on' if p.notify_email else 'pill-off' }}">
-                                Email: {{ "On" if p.notify_email else "Off" }}
+                                Email {{ "On" if p.notify_email else "Off" }}
                             </span>
                             <span class="pill {{ 'pill-on' if p.notify_whatsapp else 'pill-off' }}">
-                                WhatsApp: {{ "On" if p.notify_whatsapp else "Off" }}
+                                WA {{ "On" if p.notify_whatsapp else "Off" }}
                             </span>
                         </div>
                     </div>
 
-                    <!-- Action links generated for each participant (no automatic sending) -->
-                    <div class="actions participant-actions">
+                    {% if p.email_status == 'failed' and p.email_error %}
+                        <div class="error-note">{{ p.email_error }}</div>
+                    {% endif %}
+
+                    <!-- Row 2: Compact WhatsApp and Email action links in one row -->
+                    <div class="actions-inline participant-actions">
                         {% if p.whatsapp_link %}
                             <a
                                 href="{{ p.whatsapp_link }}"
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                class="btn btn-whatsapp btn-sm"
+                                class="btn btn-whatsapp btn-xs"
                             >
                                 WhatsApp
                             </a>
                         {% else %}
-                            <span class="cell-muted">No WhatsApp number</span>
+                            <span class="cell-muted">No WhatsApp</span>
                         {% endif %}
 
                         {% if p.email_link %}
-                            <a href="{{ p.email_link }}" class="btn btn-secondary btn-sm">
+                            <a href="{{ p.email_link }}" class="btn btn-secondary btn-xs">
                                 Email
                             </a>
                         {% else %}
-                            <span class="cell-muted">No email address</span>
+                            <span class="cell-muted">No Email</span>
                         {% endif %}
                     </div>
                 </div>

@@ -78,23 +78,34 @@
             {% endfor %}
         </select>
 
-        <label for="platform">Platform</label>
-        <input
-            type="text"
-            id="platform"
-            name="platform"
-            value="{{ meeting.platform }}"
-            placeholder="Google Meet"
-        >
+        <label for="platform">Platform *</label>
+        <select id="platform" name="platform" required>
+            {% for option in meeting_platforms %}
+                <option value="{{ option }}" {% if meeting.platform == option %}selected{% endif %}>
+                    {{ option }}
+                </option>
+            {% endfor %}
+        </select>
 
-        <label for="meeting_link">Meeting Link</label>
-        <input
-            type="url"
-            id="meeting_link"
-            name="meeting_link"
-            value="{{ meeting.meeting_link }}"
-            placeholder="https://meet.google.com/abc-defg-hij"
-        >
+        <!-- Manual meeting link for Google Meet; hidden when Jitsi Meet auto-generates the link -->
+        <div id="meeting-link-group" class="form-field">
+            <label for="meeting_link">Meeting Link</label>
+            <input
+                type="url"
+                id="meeting_link"
+                name="meeting_link"
+                value="{{ meeting.meeting_link }}"
+                placeholder="https://meet.google.com/abc-defg-hij"
+            >
+        </div>
+
+        <div id="jitsi-link-note" class="flash flash-info" hidden>
+            {% if is_edit and meeting.meeting_link and meeting.meeting_link.startswith('https://meet.jit.si/') %}
+                Jitsi Meet link: <strong>{{ meeting.meeting_link }}</strong>
+            {% else %}
+                A Jitsi Meet link (<code>https://meet.jit.si/MeetingPanel-&lt;id&gt;-...</code>) will be generated automatically when you save.
+            {% endif %}
+        </div>
 
         <label for="agenda">Agenda</label>
         <textarea
@@ -143,4 +154,23 @@
         </div>
     </form>
 </section>
+
+<!-- Toggle manual link field vs. auto-generated Jitsi Meet note -->
+<script>
+    (function () {
+        const platformSelect = document.getElementById("platform");
+        const linkGroup = document.getElementById("meeting-link-group");
+        const jitsiNote = document.getElementById("jitsi-link-note");
+        if (!platformSelect || !linkGroup || !jitsiNote) return;
+
+        function updateLinkField() {
+            const isJitsi = platformSelect.value === "Jitsi Meet";
+            linkGroup.hidden = isJitsi;
+            jitsiNote.hidden = !isJitsi;
+        }
+
+        platformSelect.addEventListener("change", updateLinkField);
+        updateLinkField();
+    })();
+</script>
 {% endblock %}
