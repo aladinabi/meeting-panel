@@ -31,5 +31,3 @@ cp .env.example .env
 
 python app.py
 ```
-
-Open `http://127.0.0.1:5000` in your browser and log in with the admin password.
