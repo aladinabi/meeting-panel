@@ -450,6 +450,37 @@ h2 {
     background-color: #15803d;
 }
 
+.inline-form {
+    display: inline;
+    margin: 0;
+}
+
+.badge-cancelled {
+    background-color: #fef2f2;
+    color: #b91c1c;
+    margin-left: 0.25rem;
+}
+
+.cancel-banner {
+    margin-bottom: 1rem;
+}
+
+/* Collapsible cancelled meetings list on the dashboard */
+.cancelled-section {
+    margin-top: 1.5rem;
+}
+
+.cancelled-summary {
+    cursor: pointer;
+    font-weight: 500;
+    color: #6b7280;
+    margin-bottom: 0.75rem;
+}
+
+.cancelled-card {
+    margin-top: 0.5rem;
+}
+
 .meetings-table th {
     font-size: 0.85rem;
     text-transform: uppercase;

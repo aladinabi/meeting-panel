@@ -1,15 +1,27 @@
 {% extends "base.html" %}
 
-{% block title %}Create Meeting — Meeting Panel{% endblock %}
+{% set is_edit = (mode == "edit") %}
+{% set is_duplicate = (mode == "duplicate") %}
+{% set page_heading = "Edit Meeting" if is_edit else ("Duplicate Meeting" if is_duplicate else "Create Meeting") %}
+{% set submit_label = "Save Changes" if is_edit else ("Create Duplicate" if is_duplicate else "Create Meeting") %}
+{% set back_url = url_for('meeting_detail', meeting_id=meeting.id) if (is_edit or is_duplicate) and meeting.id else url_for('dashboard') %}
+
+{% block title %}{{ page_heading }} — Meeting Panel{% endblock %}
 
 {% block content %}
 <section class="card form-card">
     <div class="card-header">
-        <h1>Create Meeting</h1>
-        <a href="{{ url_for('dashboard') }}" class="btn btn-secondary btn-sm">Back to Dashboard</a>
+        <h1>{{ page_heading }}</h1>
+        <a href="{{ back_url }}" class="btn btn-secondary btn-sm">Back</a>
     </div>
 
-    <!-- Form to schedule a new meeting and assign participants -->
+    {% if is_duplicate %}
+        <p class="muted">
+            Details and participants have been copied from the original meeting. Pick a new date below and save.
+        </p>
+    {% endif %}
+
+    <!-- Shared form for creating, editing, or duplicating a meeting -->
     <form method="post" class="form-stack">
         <label for="meeting_type">Meeting Type *</label>
         <select id="meeting_type" name="meeting_type" required>
@@ -28,7 +40,7 @@
             value="{{ meeting.title }}"
             placeholder="e.g., Weekly Product Sync"
             required
-            autofocus
+            {% if not is_duplicate %}autofocus{% endif %}
         >
 
         <!-- Date and time inputs displayed side-by-side -->
@@ -41,6 +53,7 @@
                     name="meeting_date"
                     value="{{ meeting.meeting_date }}"
                     required
+                    {% if is_duplicate %}autofocus{% endif %}
                 >
             </div>
 
@@ -125,8 +138,8 @@
         </div>
 
         <div class="actions form-actions">
-            <button type="submit" class="btn btn-primary">Create Meeting</button>
-            <a href="{{ url_for('dashboard') }}" class="btn btn-secondary">Cancel</a>
+            <button type="submit" class="btn btn-primary">{{ submit_label }}</button>
+            <a href="{{ back_url }}" class="btn btn-secondary">Cancel</a>
         </div>
     </form>
 </section>

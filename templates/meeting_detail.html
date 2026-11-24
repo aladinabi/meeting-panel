@@ -3,21 +3,47 @@
 {% block title %}{{ meeting.title }} — Meeting Panel{% endblock %}
 
 {% block content %}
-<!-- Meeting summary card with ICS calendar download -->
+<!-- Meeting summary card with Edit, Duplicate, Cancel, and ICS download -->
 <section class="card section-gap">
     <div class="card-header">
         <div>
             <span class="badge">{{ meeting.meeting_type }}</span>
+            {% if meeting.status == 'cancelled' %}
+                <span class="badge badge-cancelled">Cancelled</span>
+            {% endif %}
             <h1 class="detail-title">{{ meeting.title }}</h1>
         </div>
 
         <div class="header-actions">
+            <a href="{{ url_for('edit_meeting', meeting_id=meeting.id) }}" class="btn btn-secondary">
+                Edit
+            </a>
+            <a href="{{ url_for('duplicate_meeting', meeting_id=meeting.id) }}" class="btn btn-secondary">
+                Duplicate
+            </a>
+            {% if meeting.status != 'cancelled' %}
+                <form
+                    method="post"
+                    action="{{ url_for('cancel_meeting', meeting_id=meeting.id) }}"
+                    class="inline-form"
+                    onsubmit="return confirm('Cancel this meeting?');"
+                >
+                    <button type="submit" class="btn btn-danger">Cancel</button>
+                </form>
+            {% endif %}
             <a href="{{ url_for('download_meeting_ics', meeting_id=meeting.id) }}" class="btn btn-primary">
                 Download ICS
             </a>
             <a href="{{ url_for('dashboard') }}" class="btn btn-secondary">Back to Dashboard</a>
         </div>
     </div>
+
+    <!-- Show a prominent cancellation message when the meeting has been cancelled -->
+    {% if meeting.status == 'cancelled' %}
+        <div class="flash flash-error cancel-banner">
+            <strong>Meeting Cancelled:</strong> This meeting has been cancelled and is hidden from upcoming meetings.
+        </div>
+    {% endif %}
 
     <dl class="detail-list">
         <dt>Date</dt>

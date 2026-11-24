@@ -6,8 +6,8 @@
 <section class="card">
     <div class="card-header">
         <div>
-            <h1>Meetings Dashboard</h1>
-            <p class="muted subtitle">{{ meetings|length }} scheduled</p>
+            <h1>Upcoming Meetings</h1>
+            <p class="muted subtitle">{{ meetings|length }} upcoming</p>
         </div>
 
         <!-- Primary navigation and create meeting action -->
@@ -17,7 +17,7 @@
         </div>
     </div>
 
-    <!-- Display meetings table when rows exist, otherwise show an empty state -->
+    <!-- Display upcoming (non-cancelled) meetings table, or an empty state -->
     {% if meetings %}
         <table class="meetings-table">
             <thead>
@@ -73,9 +73,23 @@
                             {% endif %}
                         </td>
                         <td>
-                            <a href="{{ url_for('meeting_detail', meeting_id=meeting.id) }}" class="btn btn-secondary btn-sm">
-                                Open
-                            </a>
+                            <!-- Edit, Duplicate, and Cancel actions for each upcoming meeting -->
+                            <div class="actions">
+                                <a href="{{ url_for('edit_meeting', meeting_id=meeting.id) }}" class="btn btn-secondary btn-sm">
+                                    Edit
+                                </a>
+                                <a href="{{ url_for('duplicate_meeting', meeting_id=meeting.id) }}" class="btn btn-secondary btn-sm">
+                                    Duplicate
+                                </a>
+                                <form
+                                    method="post"
+                                    action="{{ url_for('cancel_meeting', meeting_id=meeting.id) }}"
+                                    class="inline-form"
+                                    onsubmit="return confirm('Cancel this meeting?');"
+                                >
+                                    <button type="submit" class="btn btn-danger btn-sm">Cancel</button>
+                                </form>
+                            </div>
                         </td>
                     </tr>
                 {% endfor %}
@@ -83,11 +97,60 @@
         </table>
     {% else %}
         <div class="empty-state">
-            <p>No meetings scheduled yet.</p>
+            <p>No upcoming meetings scheduled yet.</p>
             <div class="actions center-actions">
                 <a href="{{ url_for('create_meeting') }}" class="btn btn-primary">Create First Meeting</a>
             </div>
         </div>
     {% endif %}
 </section>
+
+<!-- Collapsed archive of cancelled meetings (hidden from upcoming, never permanently deleted) -->
+{% if cancelled_meetings %}
+<details class="cancelled-section">
+    <summary class="cancelled-summary">
+        Cancelled Meetings ({{ cancelled_meetings|length }})
+    </summary>
+    <div class="card cancelled-card">
+        <table class="meetings-table">
+            <thead>
+                <tr>
+                    <th>Meeting</th>
+                    <th>Original Date &amp; Time</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for meeting in cancelled_meetings %}
+                    <tr>
+                        <td>
+                            <span class="badge">{{ meeting.meeting_type }}</span>
+                            <span class="badge badge-cancelled">Cancelled</span>
+                            <div class="meeting-title">
+                                <a href="{{ url_for('meeting_detail', meeting_id=meeting.id) }}" class="title-link">
+                                    {{ meeting.title }}
+                                </a>
+                            </div>
+                        </td>
+                        <td>
+                            <div>{{ meeting.meeting_date }}</div>
+                            <div class="cell-muted">{{ meeting.meeting_time }} ({{ meeting.duration }} min)</div>
+                        </td>
+                        <td>
+                            <div class="actions">
+                                <a href="{{ url_for('edit_meeting', meeting_id=meeting.id) }}" class="btn btn-secondary btn-sm">
+                                    Edit
+                                </a>
+                                <a href="{{ url_for('duplicate_meeting', meeting_id=meeting.id) }}" class="btn btn-secondary btn-sm">
+                                    Duplicate
+                                </a>
+                            </div>
+                        </td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</details>
+{% endif %}
 {% endblock %}

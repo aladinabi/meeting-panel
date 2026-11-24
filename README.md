@@ -4,12 +4,12 @@ A minimal admin-only meeting scheduling web app built with Python Flask and SQLi
 
 ## Project Structure
 
-- `app.py` — Flask app, SQLite helpers (`meetings`, `participants`, and `meeting_participants` tables), single-password admin auth, dashboard, meeting creation/detail/ICS download, and participant CRUD + CSV import routes.
+- `app.py` — Flask app, SQLite helpers (`meetings`, `participants`, and `meeting_participants` tables), single-password admin auth, dashboard, meeting create/edit/duplicate/cancel/detail/ICS download, and participant CRUD + CSV import routes.
 - `templates/base.html` — Shared page layout, header, and flash messages.
 - `templates/login.html` — Single-password admin login page.
-- `templates/dashboard.html` — Admin dashboard listing scheduled meetings with links to open details, create meetings, and manage participants.
-- `templates/meeting_form.html` — Create Meeting form with type, duration, platform, link, agenda, and participant checkboxes.
-- `templates/meeting_detail.html` — Meeting detail page with auto-generated English announcement post, Copy Post button, Download ICS button (with 1-day and 30-minute `VALARM` reminders), and per-participant WhatsApp (`wa.me`) and Email (`mailto:`) links.
+- `templates/dashboard.html` — Admin dashboard listing upcoming meetings (hiding cancelled meetings in a collapsed section) with Edit, Duplicate, and Cancel actions.
+- `templates/meeting_form.html` — Shared Create, Edit, and Duplicate meeting form with type, duration, platform, link, agenda, and participant checkboxes.
+- `templates/meeting_detail.html` — Meeting detail page with cancellation status banner, Edit/Duplicate/Cancel actions, auto-generated English announcement post, Copy Post button, Download ICS button (with 1-day and 30-minute `VALARM` reminders), and per-participant WhatsApp (`wa.me`) and Email (`mailto:`) links.
 - `templates/participants_list.html` — List of participants with notification toggles and edit/delete links.
 - `templates/participant_form.html` — Add/edit participant form.
 - `templates/participant_delete.html` — Delete confirmation page.

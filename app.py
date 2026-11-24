@@ -86,7 +86,8 @@ def init_db():
     """Create the database tables if they do not already exist."""
     db = get_db()
 
-    # Core meetings table storing schedule details, agenda, and meeting link.
+    # Core meetings table storing schedule details, agenda, link, and status.
+    # status is 'scheduled' by default and changes to 'cancelled' when cancelled.
     db.execute(
         """
         CREATE TABLE IF NOT EXISTS meetings (
@@ -99,12 +100,13 @@ def init_db():
             agenda TEXT DEFAULT '',
             platform TEXT NOT NULL DEFAULT 'Google Meet',
             meeting_link TEXT DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'scheduled',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
         """
     )
 
-    # Upgrade existing scaffold databases by adding any new columns missing from meetings.
+    # Upgrade existing databases by adding any new columns missing from meetings.
     existing_columns = {
         row["name"] for row in db.execute("PRAGMA table_info(meetings)").fetchall()
     }
@@ -114,6 +116,7 @@ def init_db():
         "agenda": "TEXT DEFAULT ''",
         "platform": "TEXT NOT NULL DEFAULT 'Google Meet'",
         "meeting_link": "TEXT DEFAULT ''",
+        "status": "TEXT NOT NULL DEFAULT 'scheduled'",
     }
     for column_name, column_def in required_columns.items():
         if column_name not in existing_columns:
@@ -217,10 +220,10 @@ def logout():
 @app.route("/dashboard")
 @login_required
 def dashboard():
-    """Display the admin dashboard with all scheduled meetings and their participants."""
+    """Display upcoming meetings (excluding cancelled ones) and a collapsed cancelled list."""
     db = get_db()
 
-    # Fetch all meetings ordered chronologically.
+    # Upcoming meetings exclude cancelled records.
     meetings = db.execute(
         """
         SELECT
@@ -232,9 +235,29 @@ def dashboard():
             duration,
             agenda,
             platform,
-            meeting_link
+            meeting_link,
+            status
         FROM meetings
+        WHERE status != 'cancelled'
         ORDER BY meeting_date ASC, meeting_time ASC, id ASC
+        """
+    ).fetchall()
+
+    # Keep cancelled meetings accessible separately (no permanent deletion).
+    cancelled_meetings = db.execute(
+        """
+        SELECT
+            id,
+            meeting_type,
+            title,
+            meeting_date,
+            meeting_time,
+            duration,
+            platform,
+            status
+        FROM meetings
+        WHERE status = 'cancelled'
+        ORDER BY meeting_date DESC, meeting_time DESC, id DESC
         """
     ).fetchall()
 
@@ -255,6 +278,7 @@ def dashboard():
     return render_template(
         "dashboard.html",
         meetings=meetings,
+        cancelled_meetings=cancelled_meetings,
         participants_by_meeting=participants_by_meeting,
     )
 
@@ -313,20 +337,49 @@ def parse_meeting_form(form):
     return data, None
 
 
-@app.route("/meetings/create", methods=["GET", "POST"])
-@login_required
-def create_meeting():
-    """Render the Create Meeting form and save a new meeting with selected participants."""
+def get_all_participants():
+    """Return all participants ordered alphabetically for checkbox selection."""
     db = get_db()
-
-    # Load all participants so the admin can pick attendees with checkboxes.
-    participants = db.execute(
+    return db.execute(
         """
         SELECT id, name, whatsapp_number, email
         FROM participants
         ORDER BY name COLLATE NOCASE ASC, id ASC
         """
     ).fetchall()
+
+
+def get_meeting_participant_ids(meeting_id):
+    """Return the list of participant IDs currently assigned to a meeting."""
+    db = get_db()
+    rows = db.execute(
+        "SELECT participant_id FROM meeting_participants WHERE meeting_id = ?",
+        (meeting_id,),
+    ).fetchall()
+    return [row["participant_id"] for row in rows]
+
+
+def sync_meeting_participants(meeting_id, selected_ids, valid_participant_ids):
+    """Replace the participant links for a meeting with the newly selected valid IDs."""
+    db = get_db()
+    db.execute("DELETE FROM meeting_participants WHERE meeting_id = ?", (meeting_id,))
+    for participant_id in selected_ids:
+        if participant_id in valid_participant_ids:
+            db.execute(
+                """
+                INSERT OR IGNORE INTO meeting_participants (meeting_id, participant_id)
+                VALUES (?, ?)
+                """,
+                (meeting_id, participant_id),
+            )
+
+
+@app.route("/meetings/create", methods=["GET", "POST"])
+@login_required
+def create_meeting():
+    """Render the Create Meeting form and save a new meeting with selected participants."""
+    db = get_db()
+    participants = get_all_participants()
 
     # Default values shown when opening the Create Meeting form.
     meeting = {
@@ -374,19 +427,10 @@ def create_meeting():
             )
             meeting_id = cursor.lastrowid
 
-            # Only link participant IDs that currently exist in the participants table.
             valid_participant_ids = {p["id"] for p in participants}
-            for participant_id in meeting["participant_ids"]:
-                if participant_id in valid_participant_ids:
-                    db.execute(
-                        """
-                        INSERT OR IGNORE INTO meeting_participants (
-                            meeting_id, participant_id
-                        )
-                        VALUES (?, ?)
-                        """,
-                        (meeting_id, participant_id),
-                    )
+            sync_meeting_participants(
+                meeting_id, meeting["participant_ids"], valid_participant_ids
+            )
 
             db.commit()
             flash(f"Created meeting '{meeting['title']}'.", "success")
@@ -394,11 +438,157 @@ def create_meeting():
 
     return render_template(
         "meeting_form.html",
+        mode="create",
         meeting=meeting,
         participants=participants,
         meeting_types=MEETING_TYPES,
         meeting_durations=MEETING_DURATIONS,
     )
+
+
+@app.route("/meetings/<int:meeting_id>/edit", methods=["GET", "POST"])
+@login_required
+def edit_meeting(meeting_id):
+    """Reuse the meeting form pre-filled with current values to update a meeting."""
+    existing = get_meeting_or_404(meeting_id)
+    participants = get_all_participants()
+
+    # Start with the current stored values and currently checked participants.
+    meeting = dict(existing)
+    meeting["participant_ids"] = get_meeting_participant_ids(meeting_id)
+
+    if request.method == "POST":
+        meeting, error = parse_meeting_form(request.form)
+        meeting["id"] = meeting_id
+        if error:
+            flash(error, "error")
+        else:
+            db = get_db()
+            db.execute(
+                """
+                UPDATE meetings
+                SET meeting_type = ?,
+                    title = ?,
+                    meeting_date = ?,
+                    meeting_time = ?,
+                    duration = ?,
+                    agenda = ?,
+                    platform = ?,
+                    meeting_link = ?
+                WHERE id = ?
+                """,
+                (
+                    meeting["meeting_type"],
+                    meeting["title"],
+                    meeting["meeting_date"],
+                    meeting["meeting_time"],
+                    meeting["duration"],
+                    meeting["agenda"],
+                    meeting["platform"],
+                    meeting["meeting_link"],
+                    meeting_id,
+                ),
+            )
+
+            valid_participant_ids = {p["id"] for p in participants}
+            sync_meeting_participants(
+                meeting_id, meeting["participant_ids"], valid_participant_ids
+            )
+
+            db.commit()
+            flash(f"Updated meeting '{meeting['title']}'.", "success")
+            return redirect(url_for("meeting_detail", meeting_id=meeting_id))
+
+    return render_template(
+        "meeting_form.html",
+        mode="edit",
+        meeting=meeting,
+        participants=participants,
+        meeting_types=MEETING_TYPES,
+        meeting_durations=MEETING_DURATIONS,
+    )
+
+
+@app.route("/meetings/<int:meeting_id>/duplicate", methods=["GET", "POST"])
+@login_required
+def duplicate_meeting(meeting_id):
+    """Copy an existing meeting into the form with a blank date so Admin picks a new date."""
+    original = get_meeting_or_404(meeting_id)
+    participants = get_all_participants()
+
+    # Copy all fields and selected participants, leaving meeting_date blank to pick a new date.
+    meeting = dict(original)
+    meeting["meeting_date"] = ""
+    meeting["participant_ids"] = get_meeting_participant_ids(meeting_id)
+
+    if request.method == "POST":
+        meeting, error = parse_meeting_form(request.form)
+        meeting["id"] = meeting_id
+        if error:
+            flash(error, "error")
+        else:
+            db = get_db()
+            # New duplicated meetings are always saved with status='scheduled'.
+            cursor = db.execute(
+                """
+                INSERT INTO meetings (
+                    meeting_type,
+                    title,
+                    meeting_date,
+                    meeting_time,
+                    duration,
+                    agenda,
+                    platform,
+                    meeting_link,
+                    status
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'scheduled')
+                """,
+                (
+                    meeting["meeting_type"],
+                    meeting["title"],
+                    meeting["meeting_date"],
+                    meeting["meeting_time"],
+                    meeting["duration"],
+                    meeting["agenda"],
+                    meeting["platform"],
+                    meeting["meeting_link"],
+                ),
+            )
+            new_meeting_id = cursor.lastrowid
+
+            valid_participant_ids = {p["id"] for p in participants}
+            sync_meeting_participants(
+                new_meeting_id, meeting["participant_ids"], valid_participant_ids
+            )
+
+            db.commit()
+            flash(f"Duplicated meeting '{meeting['title']}'.", "success")
+            return redirect(url_for("meeting_detail", meeting_id=new_meeting_id))
+
+    return render_template(
+        "meeting_form.html",
+        mode="duplicate",
+        meeting=meeting,
+        participants=participants,
+        meeting_types=MEETING_TYPES,
+        meeting_durations=MEETING_DURATIONS,
+    )
+
+
+@app.route("/meetings/<int:meeting_id>/cancel", methods=["POST"])
+@login_required
+def cancel_meeting(meeting_id):
+    """Mark a meeting as cancelled without deleting it permanently."""
+    meeting = get_meeting_or_404(meeting_id)
+    db = get_db()
+    db.execute(
+        "UPDATE meetings SET status = 'cancelled' WHERE id = ?",
+        (meeting_id,),
+    )
+    db.commit()
+    flash(f"Meeting '{meeting['title']}' has been cancelled.", "info")
+    return redirect(url_for("meeting_detail", meeting_id=meeting_id))
 
 
 def get_meeting_or_404(meeting_id):
@@ -415,7 +605,8 @@ def get_meeting_or_404(meeting_id):
             duration,
             agenda,
             platform,
-            meeting_link
+            meeting_link,
+            status
         FROM meetings
         WHERE id = ?
         """,
