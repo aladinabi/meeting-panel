@@ -481,6 +481,25 @@ h2 {
     margin-top: 0.5rem;
 }
 
+/* Email delivery status pills and error text */
+.pill-sent {
+    background-color: #dcfce7;
+    color: #166534;
+    margin-left: 0.4rem;
+}
+
+.pill-failed {
+    background-color: #fee2e2;
+    color: #991b1b;
+    margin-left: 0.4rem;
+}
+
+.error-note {
+    color: #b91c1c;
+    font-size: 0.85rem;
+    margin-top: 0.25rem;
+}
+
 .meetings-table th {
     font-size: 0.85rem;
     text-transform: uppercase;

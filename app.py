@@ -2,22 +2,25 @@
 Admin-only Meeting Scheduling Web App
 
 This file sets up:
-1. The Flask application and configuration.
+1. Environment (.env) loading and Flask application configuration.
 2. SQLite database connection and table initialization (meetings, participants, join table).
 3. Single-password admin authentication using Flask sessions.
 4. Basic routes for login, logout, and the meetings dashboard.
-5. Meeting creation, detail view, announcement post, participant links, and ICS download.
+5. Meeting create/edit/duplicate/cancel/detail, ICS download, and Gmail SMTP email sending.
 6. Participant management routes (list, add, edit, delete, and CSV import).
 """
 
 import csv
 from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
 from functools import wraps
 import hmac
 import io
 import os
 import re
+import smtplib
 import sqlite3
+import ssl
 from urllib.parse import quote
 
 from flask import (
@@ -34,8 +37,36 @@ from flask import (
 )
 
 # ---------------------------------------------------------------------------
-# 1. Flask Application Setup & Configuration
+# 1. Environment (.env) & Flask Application Setup
 # ---------------------------------------------------------------------------
+
+def load_env_file(env_path):
+    """Load KEY=VALUE settings from a local .env file into os.environ."""
+    if not os.path.isfile(env_path):
+        return
+    with open(env_path, encoding="utf-8") as env_file:
+        for raw_line in env_file:
+            line = raw_line.strip()
+            # Ignore blank lines and comments.
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[len("export "):].strip()
+            if "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip()
+            # Strip matching surrounding quotes if present.
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+                value = value[1:-1]
+            if key:
+                # Keep any value already set in the shell environment.
+                os.environ.setdefault(key, value)
+
+
+# Load secrets such as GMAIL_USER and GMAIL_APP_PASSWORD from .env (never hard-coded).
+load_env_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
 app = Flask(__name__)
 
@@ -52,6 +83,10 @@ app.config["DATABASE"] = os.path.join(app.root_path, "meetings.db")
 
 # Restrict session cookies to same-site requests by default.
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+
+# Gmail SMTP server settings (credentials are always read from GMAIL_USER / GMAIL_APP_PASSWORD).
+GMAIL_SMTP_HOST = "smtp.gmail.com"
+GMAIL_SMTP_PORT = 465
 
 # Allowed options for the Create Meeting form.
 MEETING_TYPES = ["Session", "Webinar", "Meeting", "Training Class"]
@@ -138,18 +173,36 @@ def init_db():
         """
     )
 
-    # Join table linking each meeting to its selected participants.
+    # Join table linking each meeting to its selected participants and tracking email status.
+    # email_status is '' (not sent), 'sent', or 'failed'.
     db.execute(
         """
         CREATE TABLE IF NOT EXISTS meeting_participants (
             meeting_id INTEGER NOT NULL,
             participant_id INTEGER NOT NULL,
+            email_status TEXT NOT NULL DEFAULT '',
+            email_error TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (meeting_id, participant_id),
             FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE CASCADE,
             FOREIGN KEY (participant_id) REFERENCES participants(id) ON DELETE CASCADE
         )
         """
     )
+
+    # Upgrade existing databases by adding email delivery tracking columns if missing.
+    existing_mp_columns = {
+        row["name"]
+        for row in db.execute("PRAGMA table_info(meeting_participants)").fetchall()
+    }
+    required_mp_columns = {
+        "email_status": "TEXT NOT NULL DEFAULT ''",
+        "email_error": "TEXT NOT NULL DEFAULT ''",
+    }
+    for column_name, column_def in required_mp_columns.items():
+        if column_name not in existing_mp_columns:
+            db.execute(
+                f"ALTER TABLE meeting_participants ADD COLUMN {column_name} {column_def}"
+            )
     db.commit()
 
 
@@ -360,18 +413,27 @@ def get_meeting_participant_ids(meeting_id):
 
 
 def sync_meeting_participants(meeting_id, selected_ids, valid_participant_ids):
-    """Replace the participant links for a meeting with the newly selected valid IDs."""
+    """Sync participant links while preserving email delivery status for unchanged attendees."""
     db = get_db()
-    db.execute("DELETE FROM meeting_participants WHERE meeting_id = ?", (meeting_id,))
-    for participant_id in selected_ids:
-        if participant_id in valid_participant_ids:
-            db.execute(
-                """
-                INSERT OR IGNORE INTO meeting_participants (meeting_id, participant_id)
-                VALUES (?, ?)
-                """,
-                (meeting_id, participant_id),
-            )
+    valid_selected = [pid for pid in selected_ids if pid in valid_participant_ids]
+
+    if valid_selected:
+        placeholders = ",".join("?" for _ in valid_selected)
+        db.execute(
+            f"DELETE FROM meeting_participants WHERE meeting_id = ? AND participant_id NOT IN ({placeholders})",
+            [meeting_id, *valid_selected],
+        )
+    else:
+        db.execute("DELETE FROM meeting_participants WHERE meeting_id = ?", (meeting_id,))
+
+    for participant_id in valid_selected:
+        db.execute(
+            """
+            INSERT OR IGNORE INTO meeting_participants (meeting_id, participant_id)
+            VALUES (?, ?)
+            """,
+            (meeting_id, participant_id),
+        )
 
 
 @app.route("/meetings/create", methods=["GET", "POST"])
@@ -743,6 +805,60 @@ def build_ics_content(meeting, announcement_post):
     return "\r\n".join(ics_lines)
 
 
+def send_meeting_emails(
+    meeting,
+    recipients,
+    announcement_post,
+    gmail_user,
+    gmail_app_password,
+    smtp_cls=smtplib.SMTP_SSL,
+):
+    """Send the announcement post via Gmail SMTP to each recipient and return per-person results."""
+    subject = f"{meeting['meeting_type']}: {meeting['title']}"
+    results = {}
+    sendable = []
+
+    # Separate recipients who have an email address from those missing one.
+    for person in recipients:
+        to_email = (person["email"] or "").strip()
+        if not to_email:
+            results[person["id"]] = ("failed", "No email address saved.")
+        else:
+            sendable.append((person["id"], to_email))
+
+    if not sendable:
+        return results
+
+    # Connect once to Gmail SMTP over SSL and send one message per recipient.
+    try:
+        context = ssl.create_default_context()
+        with smtp_cls(
+            GMAIL_SMTP_HOST, GMAIL_SMTP_PORT, context=context, timeout=15
+        ) as server:
+            server.login(gmail_user, gmail_app_password)
+
+            for participant_id, to_email in sendable:
+                msg = EmailMessage()
+                msg["From"] = gmail_user
+                msg["To"] = to_email
+                msg["Subject"] = subject
+                msg.set_content(announcement_post)
+
+                try:
+                    server.send_message(msg)
+                    results[participant_id] = ("sent", "")
+                except (smtplib.SMTPException, OSError) as exc:
+                    results[participant_id] = ("failed", str(exc))
+    except (smtplib.SMTPException, OSError) as exc:
+        # Connection or authentication failed before sending to remaining recipients.
+        error_text = f"SMTP connection/login failed: {exc}"
+        for participant_id, _ in sendable:
+            if participant_id not in results:
+                results[participant_id] = ("failed", error_text)
+
+    return results
+
+
 @app.route("/meetings/<int:meeting_id>")
 @login_required
 def meeting_detail(meeting_id):
@@ -750,7 +866,7 @@ def meeting_detail(meeting_id):
     meeting = get_meeting_or_404(meeting_id)
     db = get_db()
 
-    # Load participants assigned to this meeting.
+    # Load participants assigned to this meeting along with any recorded email send status.
     participant_rows = db.execute(
         """
         SELECT
@@ -759,7 +875,9 @@ def meeting_detail(meeting_id):
             p.whatsapp_number,
             p.email,
             p.notify_email,
-            p.notify_whatsapp
+            p.notify_whatsapp,
+            mp.email_status,
+            mp.email_error
         FROM meeting_participants mp
         JOIN participants p ON p.id = mp.participant_id
         WHERE mp.meeting_id = ?
@@ -774,9 +892,12 @@ def meeting_detail(meeting_id):
     )
     email_subject = f"{meeting['meeting_type']}: {meeting['title']}"
 
-    # Attach pre-filled WhatsApp (wa.me) and Email (mailto:) links to each participant.
+    # Attach pre-filled WhatsApp (wa.me), Email (mailto:), and SMTP delivery status to each person.
     participant_cards = []
+    email_enabled_count = 0
     for row in participant_rows:
+        if row["notify_email"]:
+            email_enabled_count += 1
         participant_cards.append(
             {
                 "id": row["id"],
@@ -785,6 +906,8 @@ def meeting_detail(meeting_id):
                 "email": row["email"],
                 "notify_email": row["notify_email"],
                 "notify_whatsapp": row["notify_whatsapp"],
+                "email_status": row["email_status"],
+                "email_error": row["email_error"],
                 "whatsapp_link": build_whatsapp_link(
                     row["whatsapp_number"], announcement_post
                 ),
@@ -801,7 +924,81 @@ def meeting_detail(meeting_id):
         formatted_time=formatted_time,
         announcement_post=announcement_post,
         participants=participant_cards,
+        email_enabled_count=email_enabled_count,
     )
+
+
+@app.route("/meetings/<int:meeting_id>/send-email", methods=["POST"])
+@login_required
+def send_meeting_email(meeting_id):
+    """Send the meeting announcement post via Gmail SMTP to participants with Notify by Email on."""
+    meeting = get_meeting_or_404(meeting_id)
+    db = get_db()
+
+    # Read Gmail credentials strictly from environment variables (loaded from .env).
+    gmail_user = os.environ.get("GMAIL_USER", "").strip()
+    gmail_app_password = os.environ.get("GMAIL_APP_PASSWORD", "").strip()
+
+    if not gmail_user or not gmail_app_password:
+        flash(
+            "Gmail SMTP credentials are not configured. Set GMAIL_USER and GMAIL_APP_PASSWORD in your .env file.",
+            "error",
+        )
+        return redirect(url_for("meeting_detail", meeting_id=meeting_id))
+
+    # Select only assigned participants who have Notify by Email enabled.
+    recipients = db.execute(
+        """
+        SELECT p.id, p.name, p.email
+        FROM meeting_participants mp
+        JOIN participants p ON p.id = mp.participant_id
+        WHERE mp.meeting_id = ? AND p.notify_email = 1
+        ORDER BY p.name COLLATE NOCASE ASC, p.id ASC
+        """,
+        (meeting_id,),
+    ).fetchall()
+
+    if not recipients:
+        flash("No selected participants have Notify by Email turned on.", "info")
+        return redirect(url_for("meeting_detail", meeting_id=meeting_id))
+
+    announcement_post = build_announcement_post(meeting)
+    results = send_meeting_emails(
+        meeting, recipients, announcement_post, gmail_user, gmail_app_password
+    )
+
+    sent_count = 0
+    failed_count = 0
+
+    # Save Sent / Failed status per participant so it displays clearly on the detail page.
+    for participant_id, (status, error_message) in results.items():
+        if status == "sent":
+            sent_count += 1
+        else:
+            failed_count += 1
+
+        db.execute(
+            """
+            UPDATE meeting_participants
+            SET email_status = ?, email_error = ?
+            WHERE meeting_id = ? AND participant_id = ?
+            """,
+            (status, error_message, meeting_id, participant_id),
+        )
+
+    db.commit()
+
+    if failed_count == 0:
+        flash(f"Sent email to {sent_count} participant(s).", "success")
+    elif sent_count == 0:
+        flash(f"Failed to send email to all {failed_count} participant(s).", "error")
+    else:
+        flash(
+            f"Email sending complete: {sent_count} sent, {failed_count} failed.",
+            "info",
+        )
+
+    return redirect(url_for("meeting_detail", meeting_id=meeting_id))
 
 
 @app.route("/meetings/<int:meeting_id>/ics")

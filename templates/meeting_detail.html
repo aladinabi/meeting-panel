@@ -92,11 +92,27 @@
     <pre id="announcement-post" class="post-box">{{ announcement_post }}</pre>
 </section>
 
-<!-- Participants list with pre-filled WhatsApp (wa.me) and Email (mailto:) links -->
+<!-- Participants list with Send Email button, Sent/Failed status, and manual share links -->
 <section class="card">
     <div class="card-header">
-        <h2>Participants</h2>
-        <span class="badge">{{ participants|length }} selected</span>
+        <div>
+            <h2>Participants</h2>
+            <p class="muted subtitle">
+                {{ participants|length }} selected · {{ email_enabled_count }} with Notify by Email on
+            </p>
+        </div>
+
+        <!-- Send announcement post via Gmail SMTP to all participants with Notify by Email enabled -->
+        {% if participants %}
+            <form
+                method="post"
+                action="{{ url_for('send_meeting_email', meeting_id=meeting.id) }}"
+                class="inline-form"
+                onsubmit="return confirm('Send email to {{ email_enabled_count }} participant(s) with Notify by Email on?');"
+            >
+                <button type="submit" class="btn btn-primary">Send Email</button>
+            </form>
+        {% endif %}
     </div>
 
     {% if participants %}
@@ -105,13 +121,23 @@
                 <div class="participant-card">
                     <div class="participant-card-top">
                         <div>
-                            <div class="participant-name">{{ p.name }}</div>
+                            <div class="participant-name">
+                                {{ p.name }}
+                                {% if p.email_status == 'sent' %}
+                                    <span class="pill pill-sent">Sent</span>
+                                {% elif p.email_status == 'failed' %}
+                                    <span class="pill pill-failed">Failed</span>
+                                {% endif %}
+                            </div>
                             <div class="cell-muted">
                                 {% if p.whatsapp_number %}WhatsApp: {{ p.whatsapp_number }}{% endif %}
                                 {% if p.whatsapp_number and p.email %} · {% endif %}
                                 {% if p.email %}Email: {{ p.email }}{% endif %}
                                 {% if not p.whatsapp_number and not p.email %}No contact details saved{% endif %}
                             </div>
+                            {% if p.email_status == 'failed' and p.email_error %}
+                                <div class="error-note">{{ p.email_error }}</div>
+                            {% endif %}
                         </div>
 
                         <div>
