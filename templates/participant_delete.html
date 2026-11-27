@@ -17,6 +17,9 @@
 
         <dt>Email</dt>
         <dd>{{ participant.email or "—" }}</dd>
+
+        <dt>Telegram Chat ID</dt>
+        <dd>{{ participant.telegram_chat_id or "—" }}</dd>
     </dl>
 
     <!-- Deletion is performed via POST to prevent accidental deletes on GET -->

@@ -6,7 +6,7 @@ This file sets up:
 2. SQLite database connection and table initialization (meetings, participants, join table).
 3. Single-password admin authentication using Flask sessions.
 4. Basic routes for login, logout, and the meetings dashboard.
-5. Meeting create/edit/duplicate/cancel/detail, ICS download, and Gmail SMTP email sending.
+5. Meeting create/edit/duplicate/cancel/detail, ICS & PNG poster downloads, and Email + Telegram sending.
 6. Participant management routes (list, add, edit, delete, and CSV import).
 """
 
@@ -16,13 +16,24 @@ from email.message import EmailMessage
 from functools import wraps
 import hmac
 import io
+import json
 import os
 import re
 import secrets
 import smtplib
 import sqlite3
 import ssl
+import urllib.error
+import urllib.request
 from urllib.parse import quote
+import uuid
+
+try:
+    from PIL import Image, ImageDraw, ImageFont
+except ImportError:
+    Image = None
+    ImageDraw = None
+    ImageFont = None
 
 from flask import (
     Flask,
@@ -66,7 +77,7 @@ def load_env_file(env_path):
                 os.environ.setdefault(key, value)
 
 
-# Load secrets such as GMAIL_USER and GMAIL_APP_PASSWORD from .env (never hard-coded).
+# Load secrets such as GMAIL_USER, GMAIL_APP_PASSWORD, and TELEGRAM_BOT_TOKEN from .env (never hard-coded).
 load_env_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
 app = Flask(__name__)
@@ -88,6 +99,10 @@ app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 # Gmail SMTP server settings (credentials are always read from GMAIL_USER / GMAIL_APP_PASSWORD).
 GMAIL_SMTP_HOST = "smtp.gmail.com"
 GMAIL_SMTP_PORT = 465
+
+# Telegram Bot API settings (bot token is always read from TELEGRAM_BOT_TOKEN in .env).
+TELEGRAM_API_BASE = "https://api.telegram.org"
+TELEGRAM_CAPTION_LIMIT = 1024
 
 # Allowed options for the Create Meeting form.
 MEETING_TYPES = ["Session", "Webinar", "Meeting", "Training Class"]
@@ -160,8 +175,8 @@ def init_db():
         if column_name not in existing_columns:
             db.execute(f"ALTER TABLE meetings ADD COLUMN {column_name} {column_def}")
 
-    # Participants who can be invited to meetings and notified via email or WhatsApp.
-    # notify_email and notify_whatsapp store booleans as 1 (on) or 0 (off).
+    # Participants who can be invited to meetings and notified via email, WhatsApp, or Telegram.
+    # notify_email, notify_whatsapp, and notify_telegram store booleans as 1 (on) or 0 (off).
     db.execute(
         """
         CREATE TABLE IF NOT EXISTS participants (
@@ -169,15 +184,31 @@ def init_db():
             name TEXT NOT NULL,
             whatsapp_number TEXT DEFAULT '',
             email TEXT DEFAULT '',
+            telegram_chat_id TEXT DEFAULT '',
             notify_email INTEGER NOT NULL DEFAULT 0,
             notify_whatsapp INTEGER NOT NULL DEFAULT 0,
+            notify_telegram INTEGER NOT NULL DEFAULT 0,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
         """
     )
 
-    # Join table linking each meeting to its selected participants and tracking email status.
-    # email_status is '' (not sent), 'sent', or 'failed'.
+    # Upgrade existing databases by adding Telegram participant fields if missing.
+    existing_participant_columns = {
+        row["name"] for row in db.execute("PRAGMA table_info(participants)").fetchall()
+    }
+    required_participant_columns = {
+        "telegram_chat_id": "TEXT DEFAULT ''",
+        "notify_telegram": "INTEGER NOT NULL DEFAULT 0",
+    }
+    for column_name, column_def in required_participant_columns.items():
+        if column_name not in existing_participant_columns:
+            db.execute(
+                f"ALTER TABLE participants ADD COLUMN {column_name} {column_def}"
+            )
+
+    # Join table linking each meeting to its selected participants and tracking channel status.
+    # email_status and telegram_status are '' (not sent), 'sent', or 'failed'.
     db.execute(
         """
         CREATE TABLE IF NOT EXISTS meeting_participants (
@@ -185,6 +216,8 @@ def init_db():
             participant_id INTEGER NOT NULL,
             email_status TEXT NOT NULL DEFAULT '',
             email_error TEXT NOT NULL DEFAULT '',
+            telegram_status TEXT NOT NULL DEFAULT '',
+            telegram_error TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (meeting_id, participant_id),
             FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE CASCADE,
             FOREIGN KEY (participant_id) REFERENCES participants(id) ON DELETE CASCADE
@@ -192,7 +225,7 @@ def init_db():
         """
     )
 
-    # Upgrade existing databases by adding email delivery tracking columns if missing.
+    # Upgrade existing databases by adding email/Telegram delivery tracking columns if missing.
     existing_mp_columns = {
         row["name"]
         for row in db.execute("PRAGMA table_info(meeting_participants)").fetchall()
@@ -200,6 +233,8 @@ def init_db():
     required_mp_columns = {
         "email_status": "TEXT NOT NULL DEFAULT ''",
         "email_error": "TEXT NOT NULL DEFAULT ''",
+        "telegram_status": "TEXT NOT NULL DEFAULT ''",
+        "telegram_error": "TEXT NOT NULL DEFAULT ''",
     }
     for column_name, column_def in required_mp_columns.items():
         if column_name not in existing_mp_columns:
@@ -412,7 +447,7 @@ def get_all_participants():
     db = get_db()
     return db.execute(
         """
-        SELECT id, name, whatsapp_number, email
+        SELECT id, name, whatsapp_number, email, telegram_chat_id
         FROM participants
         ORDER BY name COLLATE NOCASE ASC, id ASC
         """
@@ -851,15 +886,441 @@ def build_ics_content(meeting, announcement_post):
     return "\r\n".join(ics_lines)
 
 
+def load_poster_font(size, bold=False):
+    """Load a clean TrueType font for Pillow posters, falling back gracefully if unavailable."""
+    font_candidates = (
+        [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        ]
+        if bold
+        else [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        ]
+    )
+
+    for font_path in font_candidates:
+        if os.path.isfile(font_path):
+            try:
+                return ImageFont.truetype(font_path, size)
+            except OSError:
+                continue
+
+    # Pillow 10.1+ supports sizing the built-in default font.
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def wrap_text_to_width(draw, text, font, max_width, max_lines=3):
+    """Wrap text into lines that fit within max_width pixels (breaking long URLs if needed)."""
+    cleaned = " ".join((text or "").split())
+    if not cleaned:
+        return []
+
+    # Split into words, breaking any single token (such as a long URL) that exceeds max_width.
+    tokens = []
+    for word in cleaned.split(" "):
+        if draw.textlength(word, font=font) <= max_width:
+            tokens.append(word)
+        else:
+            chunk = ""
+            for ch in word:
+                if chunk and draw.textlength(chunk + ch, font=font) > max_width:
+                    tokens.append(chunk)
+                    chunk = ch
+                else:
+                    chunk += ch
+            if chunk:
+                tokens.append(chunk)
+
+    lines = []
+    current_line = ""
+    for token in tokens:
+        candidate = f"{current_line} {token}".strip() if current_line else token
+        if draw.textlength(candidate, font=font) <= max_width:
+            current_line = candidate
+        else:
+            if current_line:
+                lines.append(current_line)
+            current_line = token
+
+    if current_line:
+        lines.append(current_line)
+
+    # Trim to max_lines and add an ellipsis if anything was cut off.
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        last_line = lines[-1]
+        while last_line and draw.textlength(last_line + "...", font=font) > max_width:
+            last_line = last_line[:-1].rstrip()
+        lines[-1] = (last_line + "...") if last_line else "..."
+
+    return lines
+
+
+def build_poster_filename(meeting):
+    """Create a safe PNG filename slug for a meeting poster."""
+    slug = re.sub(r"[^a-z0-9]+", "-", meeting["title"].lower()).strip("-")
+    return f"meeting-{meeting['id']}-{slug or 'event'}-poster.png"
+
+
+def build_poster_png(meeting):
+    """Generate a clean 1080x1080 PNG poster for a meeting using Pillow."""
+    if Image is None or ImageDraw is None or ImageFont is None:
+        raise RuntimeError("Pillow is not installed. Run 'pip install -r requirements.txt'.")
+
+    # Color themes matched to each meeting type badge in the web UI.
+    type_themes = {
+        "Session": {
+            "accent": "#7c3aed",
+            "badge_bg": "#f3e8ff",
+            "badge_text": "#6b21a8",
+            "badge_border": "#ddd6fe",
+        },
+        "Webinar": {
+            "accent": "#0d9488",
+            "badge_bg": "#ccfbf1",
+            "badge_text": "#115e59",
+            "badge_border": "#99f6e4",
+        },
+        "Training Class": {
+            "accent": "#d97706",
+            "badge_bg": "#fef3c7",
+            "badge_text": "#92400e",
+            "badge_border": "#fde68a",
+        },
+        "Meeting": {
+            "accent": "#2563eb",
+            "badge_bg": "#dbeafe",
+            "badge_text": "#1d4ed8",
+            "badge_border": "#bfdbfe",
+        },
+    }
+    theme = type_themes.get(meeting["meeting_type"], type_themes["Meeting"])
+
+    formatted_date, formatted_time = format_meeting_datetime(
+        meeting["meeting_date"], meeting["meeting_time"]
+    )
+
+    width, height = 1080, 1080
+    image = Image.new("RGB", (width, height), "#f1f5f9")
+    draw = ImageDraw.Draw(image)
+
+    # Top accent stripe across the canvas for visual polish.
+    draw.rectangle([(0, 0), (width, 18)], fill=theme["accent"])
+
+    # Clean white centered card with subtle border.
+    card_left, card_top, card_right, card_bottom = 64, 64, 1016, 1016
+    draw.rounded_rectangle(
+        [(card_left, card_top), (card_right, card_bottom)],
+        radius=28,
+        fill="#ffffff",
+        outline="#cbd5e1",
+        width=2,
+    )
+
+    content_left = 128
+    content_right = 952
+    content_width = content_right - content_left
+
+    # 1. Meeting Type pill badge (and Cancelled badge if applicable).
+    badge_font = load_poster_font(24, bold=True)
+    badge_text = (meeting["meeting_type"] or "Meeting").upper()
+    badge_text_w = draw.textlength(badge_text, font=badge_font)
+    badge_box = [content_left, 118, content_left + badge_text_w + 52, 168]
+    draw.rounded_rectangle(
+        badge_box,
+        radius=25,
+        fill=theme["badge_bg"],
+        outline=theme["badge_border"],
+        width=2,
+    )
+    draw.text(
+        (content_left + 26, 130),
+        badge_text,
+        fill=theme["badge_text"],
+        font=badge_font,
+    )
+
+    if meeting["status"] == "cancelled":
+        cancel_text = "CANCELLED"
+        cancel_x = badge_box[2] + 16
+        cancel_w = draw.textlength(cancel_text, font=badge_font)
+        draw.rounded_rectangle(
+            [cancel_x, 118, cancel_x + cancel_w + 48, 168],
+            radius=25,
+            fill="#fee2e2",
+            outline="#fecaca",
+            width=2,
+        )
+        draw.text((cancel_x + 24, 130), cancel_text, fill="#b91c1c", font=badge_font)
+
+    # 2. Meeting Title (auto-sizes slightly down for very long titles).
+    title_font_size = 54
+    title_font = load_poster_font(title_font_size, bold=True)
+    title_lines = wrap_text_to_width(
+        draw, meeting["title"], title_font, content_width, max_lines=4
+    )
+    if len(title_lines) > 3:
+        title_font_size = 44
+        title_font = load_poster_font(title_font_size, bold=True)
+        title_lines = wrap_text_to_width(
+            draw, meeting["title"], title_font, content_width, max_lines=3
+        )
+
+    y = 204
+    title_line_height = int(title_font_size * 1.28)
+    for line in title_lines:
+        draw.text((content_left, y), line, fill="#0f172a", font=title_font)
+        y += title_line_height
+
+    # Subtle divider separating title and schedule details.
+    y += 22
+    draw.line([(content_left, y), (content_right, y)], fill="#e2e8f0", width=2)
+    y += 34
+
+    label_font = load_poster_font(20, bold=True)
+    value_font = load_poster_font(34, bold=True)
+
+    # 3. Date (includes weekday from format_meeting_datetime).
+    draw.text((content_left, y), "DATE", fill="#64748b", font=label_font)
+    date_lines = wrap_text_to_width(
+        draw, formatted_date, value_font, content_width, max_lines=2
+    )
+    y += 30
+    for line in date_lines:
+        draw.text((content_left, y), line, fill="#0f172a", font=value_font)
+        y += 44
+    y += 24
+
+    # 4. Time & Duration side by side.
+    right_col_x = content_left + 428
+    draw.text((content_left, y), "TIME", fill="#64748b", font=label_font)
+    draw.text((right_col_x, y), "DURATION", fill="#64748b", font=label_font)
+    y += 30
+    draw.text((content_left, y), formatted_time, fill="#0f172a", font=value_font)
+    draw.text(
+        (right_col_x, y),
+        f"{meeting['duration']} minutes",
+        fill="#0f172a",
+        font=value_font,
+    )
+    y += 72
+
+    # 5. Platform.
+    draw.text((content_left, y), "PLATFORM", fill="#64748b", font=label_font)
+    y += 30
+    draw.text(
+        (content_left, y),
+        meeting["platform"] or DEFAULT_PLATFORM,
+        fill="#0f172a",
+        font=value_font,
+    )
+    y += 76
+
+    # 6. Join Link card near the bottom of the poster.
+    link_text = (meeting["meeting_link"] or "").strip()
+    link_display = link_text if link_text else "Join link will be shared separately"
+    link_color = "#1d4ed8" if link_text else "#64748b"
+    link_font = load_poster_font(25, bold=bool(link_text))
+    link_lines = wrap_text_to_width(
+        draw, link_display, link_font, content_width - 56, max_lines=3
+    )
+
+    box_height = 76 + len(link_lines) * 34
+    box_top = min(max(y, 720), card_bottom - box_height - 70)
+    box_bottom = box_top + box_height
+
+    draw.rounded_rectangle(
+        [(content_left, box_top), (content_right, box_bottom)],
+        radius=16,
+        fill="#f8fafc",
+        outline="#cbd5e1",
+        width=2,
+    )
+    # Small left accent indicator inside the Join Link box.
+    draw.rounded_rectangle(
+        [(content_left, box_top), (content_left + 8, box_bottom)],
+        radius=4,
+        fill=theme["accent"],
+    )
+    draw.text((content_left + 28, box_top + 20), "JOIN LINK", fill="#64748b", font=label_font)
+
+    link_y = box_top + 52
+    for line in link_lines:
+        draw.text((content_left + 28, link_y), line, fill=link_color, font=link_font)
+        link_y += 34
+
+    # Clean footer at the bottom of the card.
+    footer_font = load_poster_font(20, bold=False)
+    footer_text = "Meeting Panel"
+    footer_w = draw.textlength(footer_text, font=footer_font)
+    draw.text(
+        ((width - footer_w) / 2, card_bottom - 48),
+        footer_text,
+        fill="#94a3b8",
+        font=footer_font,
+    )
+
+    output = io.BytesIO()
+    image.save(output, format="PNG")
+    return output.getvalue()
+
+
+def truncate_telegram_caption(text, limit=TELEGRAM_CAPTION_LIMIT):
+    """Keep Telegram sendPhoto captions within the 1024-character Bot API limit."""
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3].rstrip() + "..."
+
+
+def parse_telegram_api_error(raw_body, fallback_message):
+    """Extract Telegram's human-readable error description from a JSON response body."""
+    try:
+        payload = json.loads(raw_body)
+        if isinstance(payload, dict) and payload.get("description"):
+            return str(payload["description"])
+    except (ValueError, TypeError):
+        pass
+    return fallback_message
+
+
+def build_multipart_form_data(fields, files):
+    """Build a multipart/form-data request body for Telegram sendPhoto uploads."""
+    boundary = f"----MeetingPanelBoundary{uuid.uuid4().hex}"
+    body = bytearray()
+
+    # Add regular text fields (such as chat_id and caption).
+    for name, value in fields.items():
+        body.extend(f"--{boundary}\r\n".encode("utf-8"))
+        body.extend(
+            f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8")
+        )
+        body.extend(str(value).encode("utf-8"))
+        body.extend(b"\r\n")
+
+    # Add binary file fields (such as the PNG poster).
+    for name, (filename, content_type, file_bytes) in files.items():
+        body.extend(f"--{boundary}\r\n".encode("utf-8"))
+        body.extend(
+            f'Content-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'.encode(
+                "utf-8"
+            )
+        )
+        body.extend(f"Content-Type: {content_type}\r\n\r\n".encode("utf-8"))
+        body.extend(file_bytes)
+        body.extend(b"\r\n")
+
+    body.extend(f"--{boundary}--\r\n".encode("utf-8"))
+    return bytes(body), f"multipart/form-data; boundary={boundary}"
+
+
+def send_telegram_request(
+    bot_token,
+    method,
+    data,
+    headers,
+    urlopen_fn=None,
+):
+    """Send a single POST request to the Telegram Bot API and return (ok, error_message)."""
+    if urlopen_fn is None:
+        urlopen_fn = urllib.request.urlopen
+    url = f"{TELEGRAM_API_BASE}/bot{bot_token}/{method}"
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    context = ssl.create_default_context()
+
+    try:
+        with urlopen_fn(req, timeout=15, context=context) as resp:
+            raw_body = resp.read().decode("utf-8", errors="replace")
+            payload = json.loads(raw_body)
+            if payload.get("ok"):
+                return True, ""
+            return False, str(payload.get("description") or "Telegram API returned ok=false.")
+    except urllib.error.HTTPError as exc:
+        raw_body = exc.read().decode("utf-8", errors="replace")
+        return False, parse_telegram_api_error(raw_body, f"HTTP {exc.code}: {exc.reason}")
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return False, str(exc)
+
+
+def send_telegram_messages(
+    recipients,
+    message_text,
+    bot_token,
+    poster_bytes=None,
+    poster_filename="meeting-poster.png",
+    urlopen_fn=None,
+):
+    """Send text (sendMessage) or poster image (sendPhoto) via Telegram Bot API per recipient."""
+    results = {}
+
+    for person in recipients:
+        chat_id = (person["telegram_chat_id"] or "").strip()
+        if not chat_id:
+            results[person["id"]] = ("failed", "No Telegram Chat ID saved.")
+            continue
+
+        if not bot_token:
+            results[person["id"]] = (
+                "failed",
+                "TELEGRAM_BOT_TOKEN is not configured in .env.",
+            )
+            continue
+
+        if poster_bytes is not None:
+            # Send the 1080x1080 PNG poster with the announcement as the photo caption.
+            body, content_type = build_multipart_form_data(
+                fields={
+                    "chat_id": chat_id,
+                    "caption": truncate_telegram_caption(message_text),
+                },
+                files={
+                    "photo": (poster_filename, "image/png", poster_bytes),
+                },
+            )
+            ok, error_message = send_telegram_request(
+                bot_token,
+                "sendPhoto",
+                body,
+                {"Content-Type": content_type},
+                urlopen_fn=urlopen_fn,
+            )
+        else:
+            # Send the plain-text meeting announcement using Telegram's sendMessage endpoint.
+            body = json.dumps({"chat_id": chat_id, "text": message_text}).encode("utf-8")
+            ok, error_message = send_telegram_request(
+                bot_token,
+                "sendMessage",
+                body,
+                {"Content-Type": "application/json"},
+                urlopen_fn=urlopen_fn,
+            )
+
+        results[person["id"]] = ("sent", "") if ok else ("failed", error_message)
+
+    return results
+
+
 def send_meeting_emails(
     meeting,
     recipients,
     announcement_post,
     gmail_user,
     gmail_app_password,
-    smtp_cls=smtplib.SMTP_SSL,
+    smtp_cls=None,
+    poster_bytes=None,
+    poster_filename="meeting-poster.png",
 ):
-    """Send the announcement post via Gmail SMTP to each recipient and return per-person results."""
+    """Send the announcement post (with optional PNG poster attachment) via Gmail SMTP."""
+    if smtp_cls is None:
+        smtp_cls = smtplib.SMTP_SSL
     subject = f"{meeting['meeting_type']}: {meeting['title']}"
     results = {}
     sendable = []
@@ -890,6 +1351,15 @@ def send_meeting_emails(
                 msg["Subject"] = subject
                 msg.set_content(announcement_post)
 
+                # Attach the generated PNG poster when sending in poster mode.
+                if poster_bytes is not None:
+                    msg.add_attachment(
+                        poster_bytes,
+                        maintype="image",
+                        subtype="png",
+                        filename=poster_filename,
+                    )
+
                 try:
                     server.send_message(msg)
                     results[participant_id] = ("sent", "")
@@ -908,11 +1378,11 @@ def send_meeting_emails(
 @app.route("/meetings/<int:meeting_id>")
 @login_required
 def meeting_detail(meeting_id):
-    """Show meeting details, generated English post, ICS button, and participant share links."""
+    """Show meeting details, generated English post, ICS/poster buttons, and participant status."""
     meeting = get_meeting_or_404(meeting_id)
     db = get_db()
 
-    # Load participants assigned to this meeting along with any recorded email send status.
+    # Load participants assigned to this meeting along with recorded Email and Telegram status.
     participant_rows = db.execute(
         """
         SELECT
@@ -920,10 +1390,14 @@ def meeting_detail(meeting_id):
             p.name,
             p.whatsapp_number,
             p.email,
+            p.telegram_chat_id,
             p.notify_email,
             p.notify_whatsapp,
+            p.notify_telegram,
             mp.email_status,
-            mp.email_error
+            mp.email_error,
+            mp.telegram_status,
+            mp.telegram_error
         FROM meeting_participants mp
         JOIN participants p ON p.id = mp.participant_id
         WHERE mp.meeting_id = ?
@@ -938,22 +1412,29 @@ def meeting_detail(meeting_id):
     )
     email_subject = f"{meeting['meeting_type']}: {meeting['title']}"
 
-    # Attach pre-filled WhatsApp (wa.me), Email (mailto:), and SMTP delivery status to each person.
+    # Attach pre-filled WhatsApp (wa.me), Email (mailto:), and channel delivery status per person.
     participant_cards = []
     email_enabled_count = 0
+    telegram_enabled_count = 0
     for row in participant_rows:
         if row["notify_email"]:
             email_enabled_count += 1
+        if row["notify_telegram"]:
+            telegram_enabled_count += 1
         participant_cards.append(
             {
                 "id": row["id"],
                 "name": row["name"],
                 "whatsapp_number": row["whatsapp_number"],
                 "email": row["email"],
+                "telegram_chat_id": row["telegram_chat_id"],
                 "notify_email": row["notify_email"],
                 "notify_whatsapp": row["notify_whatsapp"],
+                "notify_telegram": row["notify_telegram"],
                 "email_status": row["email_status"],
                 "email_error": row["email_error"],
+                "telegram_status": row["telegram_status"],
+                "telegram_error": row["telegram_error"],
                 "whatsapp_link": build_whatsapp_link(
                     row["whatsapp_number"], announcement_post
                 ),
@@ -971,7 +1452,164 @@ def meeting_detail(meeting_id):
         announcement_post=announcement_post,
         participants=participant_cards,
         email_enabled_count=email_enabled_count,
+        telegram_enabled_count=telegram_enabled_count,
     )
+
+
+def deliver_meeting_notifications(meeting_id, include_poster=False):
+    """Send announcement (or poster) to Email-enabled and Telegram-enabled meeting participants."""
+    meeting = get_meeting_or_404(meeting_id)
+    db = get_db()
+
+    email_recipients = db.execute(
+        """
+        SELECT p.id, p.name, p.email
+        FROM meeting_participants mp
+        JOIN participants p ON p.id = mp.participant_id
+        WHERE mp.meeting_id = ? AND p.notify_email = 1
+        ORDER BY p.name COLLATE NOCASE ASC, p.id ASC
+        """,
+        (meeting_id,),
+    ).fetchall()
+
+    telegram_recipients = db.execute(
+        """
+        SELECT p.id, p.name, p.telegram_chat_id
+        FROM meeting_participants mp
+        JOIN participants p ON p.id = mp.participant_id
+        WHERE mp.meeting_id = ? AND p.notify_telegram = 1
+        ORDER BY p.name COLLATE NOCASE ASC, p.id ASC
+        """,
+        (meeting_id,),
+    ).fetchall()
+
+    if not email_recipients and not telegram_recipients:
+        flash(
+            "No selected participants have Notify by Email or Notify by Telegram turned on.",
+            "info",
+        )
+        return redirect(url_for("meeting_detail", meeting_id=meeting_id))
+
+    announcement_post = build_announcement_post(meeting)
+    poster_bytes = None
+    poster_filename = build_poster_filename(meeting)
+
+    # Generate the 1080x1080 PNG poster once when sending in poster mode.
+    if include_poster:
+        try:
+            poster_bytes = build_poster_png(meeting)
+        except RuntimeError as exc:
+            flash(str(exc), "error")
+            return redirect(url_for("meeting_detail", meeting_id=meeting_id))
+
+    total_sent = 0
+    total_failed = 0
+    channel_summaries = []
+
+    # 1. Send via Gmail SMTP to participants with Notify by Email turned on.
+    if email_recipients:
+        gmail_user = os.environ.get("GMAIL_USER", "").strip()
+        gmail_app_password = os.environ.get("GMAIL_APP_PASSWORD", "").strip()
+
+        if not gmail_user or not gmail_app_password:
+            email_results = {
+                person["id"]: (
+                    "failed",
+                    "Gmail SMTP credentials are not configured in .env.",
+                )
+                for person in email_recipients
+            }
+        else:
+            email_results = send_meeting_emails(
+                meeting,
+                email_recipients,
+                announcement_post,
+                gmail_user,
+                gmail_app_password,
+                poster_bytes=poster_bytes,
+                poster_filename=poster_filename,
+            )
+
+        email_sent = 0
+        email_failed = 0
+        for participant_id, (status, error_message) in email_results.items():
+            if status == "sent":
+                email_sent += 1
+            else:
+                email_failed += 1
+            db.execute(
+                """
+                UPDATE meeting_participants
+                SET email_status = ?, email_error = ?
+                WHERE meeting_id = ? AND participant_id = ?
+                """,
+                (status, error_message, meeting_id, participant_id),
+            )
+
+        total_sent += email_sent
+        total_failed += email_failed
+        channel_summaries.append(f"Email: {email_sent} sent, {email_failed} failed")
+
+    # 2. Send via Telegram Bot API to participants with Notify by Telegram turned on.
+    if telegram_recipients:
+        # Read bot token strictly from environment variables (loaded from .env).
+        telegram_bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+        telegram_results = send_telegram_messages(
+            telegram_recipients,
+            announcement_post,
+            telegram_bot_token,
+            poster_bytes=poster_bytes,
+            poster_filename=poster_filename,
+        )
+
+        telegram_sent = 0
+        telegram_failed = 0
+        for participant_id, (status, error_message) in telegram_results.items():
+            if status == "sent":
+                telegram_sent += 1
+            else:
+                telegram_failed += 1
+            db.execute(
+                """
+                UPDATE meeting_participants
+                SET telegram_status = ?, telegram_error = ?
+                WHERE meeting_id = ? AND participant_id = ?
+                """,
+                (status, error_message, meeting_id, participant_id),
+            )
+
+        total_sent += telegram_sent
+        total_failed += telegram_failed
+        channel_summaries.append(
+            f"Telegram: {telegram_sent} sent, {telegram_failed} failed"
+        )
+
+    db.commit()
+
+    action_label = "Send Poster" if include_poster else "Send to All"
+    summary_text = f"{action_label} complete — " + "; ".join(channel_summaries) + "."
+    if total_failed == 0:
+        flash(summary_text, "success")
+    elif total_sent == 0:
+        flash(summary_text, "error")
+    else:
+        flash(summary_text, "info")
+
+    return redirect(url_for("meeting_detail", meeting_id=meeting_id))
+
+
+@app.route("/meetings/<int:meeting_id>/send-all", methods=["POST"])
+@login_required
+def send_meeting_all(meeting_id):
+    """Send the meeting announcement by Email and Telegram to enabled participants."""
+    return deliver_meeting_notifications(meeting_id, include_poster=False)
+
+
+@app.route("/meetings/<int:meeting_id>/send-poster", methods=["POST"])
+@login_required
+def send_meeting_poster(meeting_id):
+    """Send the meeting PNG poster via Telegram sendPhoto and Email attachment."""
+    return deliver_meeting_notifications(meeting_id, include_poster=True)
 
 
 @app.route("/meetings/<int:meeting_id>/send-email", methods=["POST"])
@@ -1047,6 +1685,25 @@ def send_meeting_email(meeting_id):
     return redirect(url_for("meeting_detail", meeting_id=meeting_id))
 
 
+@app.route("/meetings/<int:meeting_id>/poster")
+@login_required
+def download_meeting_poster(meeting_id):
+    """Generate and return a downloadable 1080x1080 PNG poster for the meeting."""
+    meeting = get_meeting_or_404(meeting_id)
+    try:
+        poster_bytes = build_poster_png(meeting)
+    except RuntimeError as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("meeting_detail", meeting_id=meeting_id))
+
+    filename = build_poster_filename(meeting)
+    return Response(
+        poster_bytes,
+        mimetype="image/png",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @app.route("/meetings/<int:meeting_id>/ics")
 @login_required
 def download_meeting_ics(meeting_id):
@@ -1075,7 +1732,15 @@ def get_participant_or_404(participant_id):
     db = get_db()
     participant = db.execute(
         """
-        SELECT id, name, whatsapp_number, email, notify_email, notify_whatsapp
+        SELECT
+            id,
+            name,
+            whatsapp_number,
+            email,
+            telegram_chat_id,
+            notify_email,
+            notify_whatsapp,
+            notify_telegram
         FROM participants
         WHERE id = ?
         """,
@@ -1092,9 +1757,11 @@ def parse_participant_form(form):
         "name": form.get("name", "").strip(),
         "whatsapp_number": form.get("whatsapp_number", "").strip(),
         "email": form.get("email", "").strip(),
+        "telegram_chat_id": form.get("telegram_chat_id", "").strip(),
         # Checkboxes are present in form data only when checked.
         "notify_email": 1 if form.get("notify_email") else 0,
         "notify_whatsapp": 1 if form.get("notify_whatsapp") else 0,
+        "notify_telegram": 1 if form.get("notify_telegram") else 0,
     }
     if not data["name"]:
         return data, "Participant name is required."
@@ -1133,7 +1800,15 @@ def list_participants():
     db = get_db()
     participants = db.execute(
         """
-        SELECT id, name, whatsapp_number, email, notify_email, notify_whatsapp
+        SELECT
+            id,
+            name,
+            whatsapp_number,
+            email,
+            telegram_chat_id,
+            notify_email,
+            notify_whatsapp,
+            notify_telegram
         FROM participants
         ORDER BY name COLLATE NOCASE ASC, id ASC
         """
@@ -1150,8 +1825,10 @@ def add_participant():
         "name": "",
         "whatsapp_number": "",
         "email": "",
+        "telegram_chat_id": "",
         "notify_email": 1,
         "notify_whatsapp": 1,
+        "notify_telegram": 0,
     }
 
     if request.method == "POST":
@@ -1163,16 +1840,24 @@ def add_participant():
             db.execute(
                 """
                 INSERT INTO participants (
-                    name, whatsapp_number, email, notify_email, notify_whatsapp
+                    name,
+                    whatsapp_number,
+                    email,
+                    telegram_chat_id,
+                    notify_email,
+                    notify_whatsapp,
+                    notify_telegram
                 )
-                VALUES (?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     participant["name"],
                     participant["whatsapp_number"],
                     participant["email"],
+                    participant["telegram_chat_id"],
                     participant["notify_email"],
                     participant["notify_whatsapp"],
+                    participant["notify_telegram"],
                 ),
             )
             db.commit()
@@ -1206,16 +1891,20 @@ def edit_participant(participant_id):
                 SET name = ?,
                     whatsapp_number = ?,
                     email = ?,
+                    telegram_chat_id = ?,
                     notify_email = ?,
-                    notify_whatsapp = ?
+                    notify_whatsapp = ?,
+                    notify_telegram = ?
                 WHERE id = ?
                 """,
                 (
                     participant["name"],
                     participant["whatsapp_number"],
                     participant["email"],
+                    participant["telegram_chat_id"],
                     participant["notify_email"],
                     participant["notify_whatsapp"],
+                    participant["notify_telegram"],
                     participant_id,
                 ),
             )
@@ -1296,24 +1985,48 @@ def import_participants():
                 or ""
             )
             email = row.get("email", "")
+            telegram_chat_id = (
+                row.get("telegram_chat_id")
+                or row.get("telegram")
+                or row.get("chat_id")
+                or ""
+            )
 
             # Read toggle columns if provided; otherwise enable when contact info exists.
             raw_notify_email = row.get("notify_email", row.get("notify_by_email"))
             raw_notify_whatsapp = row.get("notify_whatsapp", row.get("notify_by_whatsapp"))
+            raw_notify_telegram = row.get("notify_telegram", row.get("notify_by_telegram"))
 
             notify_email = parse_csv_bool(raw_notify_email, default=1 if email else 0)
             notify_whatsapp = parse_csv_bool(
                 raw_notify_whatsapp, default=1 if whatsapp_number else 0
             )
+            notify_telegram = parse_csv_bool(
+                raw_notify_telegram, default=1 if telegram_chat_id else 0
+            )
 
             db.execute(
                 """
                 INSERT INTO participants (
-                    name, whatsapp_number, email, notify_email, notify_whatsapp
+                    name,
+                    whatsapp_number,
+                    email,
+                    telegram_chat_id,
+                    notify_email,
+                    notify_whatsapp,
+                    notify_telegram
                 )
-                VALUES (?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (name, whatsapp_number, email, notify_email, notify_whatsapp),
+                (
+                    name,
+                    whatsapp_number,
+                    email,
+                    telegram_chat_id,
+                    notify_email,
+                    notify_whatsapp,
+                    notify_telegram,
+                ),
             )
             imported_count += 1
 

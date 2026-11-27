@@ -31,6 +31,9 @@
                     <button type="submit" class="btn btn-danger btn-xs">Cancel</button>
                 </form>
             {% endif %}
+            <a href="{{ url_for('download_meeting_poster', meeting_id=meeting.id) }}" class="btn btn-teal btn-xs">
+                Download Poster
+            </a>
             <a href="{{ url_for('download_meeting_ics', meeting_id=meeting.id) }}" class="btn btn-primary btn-xs">
                 Download ICS
             </a>
@@ -85,26 +88,37 @@
     <pre id="announcement-post" class="post-box">{{ announcement_post }}</pre>
 </section>
 
-<!-- Compact participants list with Send Email button, Sent/Failed status, and manual share links -->
+<!-- Compact participants list with Send to All, Send Poster, per-channel status, and manual share links -->
 <section class="card">
     <div class="card-header">
         <div>
             <h2>Participants</h2>
             <p class="muted subtitle">
-                {{ participants|length }} selected · {{ email_enabled_count }} with email enabled
+                {{ participants|length }} selected · {{ email_enabled_count }} Email · {{ telegram_enabled_count }} Telegram
             </p>
         </div>
 
-        <!-- Send announcement post via Gmail SMTP to all participants with Notify by Email enabled -->
+        <!-- Send announcement text or PNG poster via Email + Telegram to enabled participants -->
         {% if participants %}
-            <form
-                method="post"
-                action="{{ url_for('send_meeting_email', meeting_id=meeting.id) }}"
-                class="inline-form"
-                onsubmit="return confirm('Send email to {{ email_enabled_count }} participant(s) with Notify by Email on?');"
-            >
-                <button type="submit" class="btn btn-primary btn-sm">Send Email</button>
-            </form>
+            <div class="actions-inline actions-wrap-sm">
+                <form
+                    method="post"
+                    action="{{ url_for('send_meeting_all', meeting_id=meeting.id) }}"
+                    class="inline-form"
+                    onsubmit="return confirm('Send announcement via Email ({{ email_enabled_count }}) and Telegram ({{ telegram_enabled_count }})?');"
+                >
+                    <button type="submit" class="btn btn-primary btn-sm">Send to All</button>
+                </form>
+
+                <form
+                    method="post"
+                    action="{{ url_for('send_meeting_poster', meeting_id=meeting.id) }}"
+                    class="inline-form"
+                    onsubmit="return confirm('Send PNG poster via Email attachment ({{ email_enabled_count }}) and Telegram photo ({{ telegram_enabled_count }})?');"
+                >
+                    <button type="submit" class="btn btn-teal btn-sm">Send Poster</button>
+                </form>
+            </div>
         {% endif %}
     </div>
 
@@ -112,19 +126,26 @@
         <div class="participant-cards">
             {% for p in participants %}
                 <div class="participant-card">
-                    <!-- Row 1: Name + status + contacts on the left, notification toggles on the right -->
+                    <!-- Row 1: Name + per-channel delivery status + contacts on the left, notification toggles on the right -->
                     <div class="card-row">
                         <div>
                             <span class="participant-name">{{ p.name }}</span>
                             {% if p.email_status == 'sent' %}
-                                <span class="pill pill-sent">Sent</span>
+                                <span class="pill pill-sent">Email: Sent</span>
                             {% elif p.email_status == 'failed' %}
-                                <span class="pill pill-failed">Failed</span>
+                                <span class="pill pill-failed">Email: Failed</span>
+                            {% endif %}
+                            {% if p.telegram_status == 'sent' %}
+                                <span class="pill pill-sent">Telegram: Sent</span>
+                            {% elif p.telegram_status == 'failed' %}
+                                <span class="pill pill-failed">Telegram: Failed</span>
                             {% endif %}
                             <span class="cell-muted contact-inline">
-                                {% if p.whatsapp_number %}{{ p.whatsapp_number }}{% endif %}
-                                {% if p.whatsapp_number and p.email %} · {% endif %}
-                                {% if p.email %}{{ p.email }}{% endif %}
+                                {% set contacts = [] %}
+                                {% if p.whatsapp_number %}{% set _ = contacts.append(p.whatsapp_number) %}{% endif %}
+                                {% if p.email %}{% set _ = contacts.append(p.email) %}{% endif %}
+                                {% if p.telegram_chat_id %}{% set _ = contacts.append('TG: ' ~ p.telegram_chat_id) %}{% endif %}
+                                {{ contacts | join(' · ') }}
                             </span>
                         </div>
 
@@ -135,11 +156,17 @@
                             <span class="pill {{ 'pill-on' if p.notify_whatsapp else 'pill-off' }}">
                                 WA {{ "On" if p.notify_whatsapp else "Off" }}
                             </span>
+                            <span class="pill {{ 'pill-on' if p.notify_telegram else 'pill-off' }}">
+                                TG {{ "On" if p.notify_telegram else "Off" }}
+                            </span>
                         </div>
                     </div>
 
                     {% if p.email_status == 'failed' and p.email_error %}
-                        <div class="error-note">{{ p.email_error }}</div>
+                        <div class="error-note">Email: {{ p.email_error }}</div>
+                    {% endif %}
+                    {% if p.telegram_status == 'failed' and p.telegram_error %}
+                        <div class="error-note">Telegram: {{ p.telegram_error }}</div>
                     {% endif %}
 
                     <!-- Row 2: Compact WhatsApp and Email action links in one row -->

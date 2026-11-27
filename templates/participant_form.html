@@ -40,6 +40,15 @@
             placeholder="name@example.com"
         >
 
+        <label for="telegram_chat_id">Telegram Chat ID</label>
+        <input
+            type="text"
+            id="telegram_chat_id"
+            name="telegram_chat_id"
+            value="{{ participant.telegram_chat_id }}"
+            placeholder="e.g., 123456789"
+        >
+
         <!-- Notification channel toggles stored as 1 (checked) or 0 (unchecked) -->
         <div class="checkbox-group">
             <label class="checkbox-label">
@@ -60,6 +69,16 @@
                     {% if participant.notify_whatsapp %}checked{% endif %}
                 >
                 Notify by WhatsApp
+            </label>
+
+            <label class="checkbox-label">
+                <input
+                    type="checkbox"
+                    name="notify_telegram"
+                    value="1"
+                    {% if participant.notify_telegram %}checked{% endif %}
+                >
+                Notify by Telegram
             </label>
         </div>
 

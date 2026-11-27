@@ -26,10 +26,11 @@
                     <div class="card-row">
                         <span class="participant-name">{{ p.name }}</span>
                         <span class="cell-muted">
-                            {% if p.whatsapp_number %}{{ p.whatsapp_number }}{% endif %}
-                            {% if p.whatsapp_number and p.email %} · {% endif %}
-                            {% if p.email %}{{ p.email }}{% endif %}
-                            {% if not p.whatsapp_number and not p.email %}—{% endif %}
+                            {% set contacts = [] %}
+                            {% if p.whatsapp_number %}{% set _ = contacts.append(p.whatsapp_number) %}{% endif %}
+                            {% if p.email %}{% set _ = contacts.append(p.email) %}{% endif %}
+                            {% if p.telegram_chat_id %}{% set _ = contacts.append('TG: ' ~ p.telegram_chat_id) %}{% endif %}
+                            {{ contacts | join(' · ') if contacts else '—' }}
                         </span>
                     </div>
 
@@ -41,6 +42,9 @@
                             </span>
                             <span class="pill {{ 'pill-on' if p.notify_whatsapp else 'pill-off' }}">
                                 WA {{ "On" if p.notify_whatsapp else "Off" }}
+                            </span>
+                            <span class="pill {{ 'pill-on' if p.notify_telegram else 'pill-off' }}">
+                                TG {{ "On" if p.notify_telegram else "Off" }}
                             </span>
                         </div>
 

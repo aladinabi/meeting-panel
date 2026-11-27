@@ -11,14 +11,15 @@
 
     <p class="muted">
         Upload a UTF-8 CSV file with a <code>name</code> column. Optional columns:
-        <code>whatsapp_number</code>, <code>email</code>, <code>notify_email</code>,
-        and <code>notify_whatsapp</code> (use <code>true/false</code>, <code>yes/no</code>, or <code>1/0</code>).
+        <code>whatsapp_number</code>, <code>email</code>, <code>telegram_chat_id</code>,
+        <code>notify_email</code>, <code>notify_whatsapp</code>, and <code>notify_telegram</code>
+        (use <code>true/false</code>, <code>yes/no</code>, or <code>1/0</code>).
     </p>
 
     <!-- Example CSV structure -->
-    <pre class="code-block">name,whatsapp_number,email,notify_email,notify_whatsapp
-Alice Smith,+15551234567,alice@example.com,true,true
-Bob Jones,+15559876543,bob@example.com,yes,no</pre>
+    <pre class="code-block">name,whatsapp_number,email,telegram_chat_id,notify_email,notify_whatsapp,notify_telegram
+Alice Smith,+15551234567,alice@example.com,123456789,true,true,true
+Bob Jones,+15559876543,bob@example.com,,yes,no,no</pre>
 
     <!-- Multipart form required for file uploads -->
     <form method="post" enctype="multipart/form-data" class="form-stack">

@@ -130,9 +130,9 @@
                             >
                             <span>
                                 <strong>{{ p.name }}</strong>
-                                {% if p.email or p.whatsapp_number %}
+                                {% if p.email or p.whatsapp_number or p.telegram_chat_id %}
                                     <span class="participant-meta">
-                                        ({{ p.email or p.whatsapp_number }})
+                                        ({{ p.email or p.whatsapp_number or ('TG: ' ~ p.telegram_chat_id) }})
                                     </span>
                                 {% endif %}
                             </span>

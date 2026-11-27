@@ -4,13 +4,13 @@ A minimal admin-only meeting scheduling web app built with Python Flask and SQLi
 
 ## Project Structure
 
-- `app.py` — Flask app, `.env` loader, SQLite helpers (`meetings`, `participants`, and `meeting_participants` tables), single-password admin auth, dashboard, meeting create/edit/duplicate/cancel/detail/ICS download, Gmail SMTP email sending, and participant CRUD + CSV import routes.
-- `.env.example` — Template for local environment variables (`GMAIL_USER`, `GMAIL_APP_PASSWORD`, `ADMIN_PASSWORD`, `SECRET_KEY`). Copy to `.env` (which is ignored by git).
+- `app.py` — Flask app, `.env` loader, SQLite helpers (`meetings`, `participants`, and `meeting_participants` tables), single-password admin auth, dashboard, meeting create/edit/duplicate/cancel/detail, ICS & 1080x1080 PNG poster downloads, Gmail SMTP email + Telegram Bot API sending, and participant CRUD + CSV import routes.
+- `.env.example` — Template for local environment variables (`GMAIL_USER`, `GMAIL_APP_PASSWORD`, `TELEGRAM_BOT_TOKEN`, `ADMIN_PASSWORD`, `SECRET_KEY`). Copy to `.env` (which is ignored by git).
 - `templates/base.html` — Shared page layout, header, and flash messages.
 - `templates/login.html` — Single-password admin login page.
 - `templates/dashboard.html` — Admin dashboard listing upcoming meetings (hiding cancelled meetings in a collapsed section) with Edit, Duplicate, and Cancel actions.
 - `templates/meeting_form.html` — Shared Create, Edit, and Duplicate meeting form with type, duration, platform (`Google Meet` default with manual link, or `Jitsi Meet` with auto-generated link), agenda, and participant checkboxes.
-- `templates/meeting_detail.html` — Meeting detail page with cancellation status banner, Edit/Duplicate/Cancel actions, auto-generated English announcement post, Copy Post button, Download ICS button (with 1-day and 30-minute `VALARM` reminders), Send Email via Gmail SMTP with per-person Sent/Failed status, and per-participant WhatsApp (`wa.me`) and Email (`mailto:`) links.
+- `templates/meeting_detail.html` — Meeting detail page with cancellation status banner, Edit/Duplicate/Cancel actions, Download Poster (1080x1080 PNG) and Download ICS buttons, auto-generated English announcement post with Copy Post, Send to All and Send Poster actions (Gmail SMTP + Telegram Bot API) with per-person per-channel Sent/Failed status, and per-participant WhatsApp (`wa.me`) and Email (`mailto:`) links.
 - `templates/participants_list.html` — List of participants with notification toggles and edit/delete links.
 - `templates/participant_form.html` — Add/edit participant form.
 - `templates/participant_delete.html` — Delete confirmation page.
@@ -26,7 +26,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 
 # Copy .env.example to .env and set GMAIL_USER, GMAIL_APP_PASSWORD,
-# ADMIN_PASSWORD, and SECRET_KEY
+# TELEGRAM_BOT_TOKEN, ADMIN_PASSWORD, and SECRET_KEY
 cp .env.example .env
 
 python app.py
