@@ -11,9 +11,6 @@ This file sets up:
 """
 
 import csv
-from datetime import datetime, timedelta, timezone
-from email.message import EmailMessage
-from functools import wraps
 import hmac
 import io
 import json
@@ -25,8 +22,11 @@ import sqlite3
 import ssl
 import urllib.error
 import urllib.request
-from urllib.parse import quote
 import uuid
+from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
+from functools import wraps
+from urllib.parse import quote, urlparse
 
 try:
     from PIL import Image, ImageDraw, ImageFont
@@ -47,10 +47,57 @@ from flask import (
     session,
     url_for,
 )
+from werkzeug.security import check_password_hash
 
 # ---------------------------------------------------------------------------
 # 1. Environment (.env) & Flask Application Setup
 # ---------------------------------------------------------------------------
+
+# Dev-only fallback sentinels (explicitly rejected by validate_production_config in production).
+DEFAULT_SECRET_KEY = "dev-secret-change-me"  # nosec B105
+DEFAULT_ADMIN_PASSWORD = "admin123"  # nosec B105
+MIN_PRODUCTION_SECRET_LENGTH = 16
+MIN_PRODUCTION_PASSWORD_LENGTH = 12
+
+
+def is_production_env(env=None):
+    """Return True when running in a production environment (e.g., Render)."""
+    source = os.environ if env is None else env
+    return (
+        bool(source.get("RENDER"))
+        or source.get("FLASK_ENV", "").strip().lower() == "production"
+    )
+
+
+def validate_production_config(config, env=None):
+    """Fail fast in production if insecure default secrets or weak passwords are used."""
+    if not is_production_env(env):
+        return
+
+    secret_key = (config.get("SECRET_KEY") or "").strip()
+    if (
+        not secret_key
+        or secret_key == DEFAULT_SECRET_KEY
+        or len(secret_key) < MIN_PRODUCTION_SECRET_LENGTH
+    ):
+        raise RuntimeError(
+            "Insecure SECRET_KEY in production. Set a strong random SECRET_KEY "
+            f"(at least {MIN_PRODUCTION_SECRET_LENGTH} characters)."
+        )
+
+    password_hash = (config.get("ADMIN_PASSWORD_HASH") or "").strip()
+    admin_password = config.get("ADMIN_PASSWORD") or ""
+    if not password_hash:
+        if (
+            not admin_password
+            or admin_password == DEFAULT_ADMIN_PASSWORD
+            or len(admin_password) < MIN_PRODUCTION_PASSWORD_LENGTH
+        ):
+            raise RuntimeError(
+                "Insecure admin password in production. Set ADMIN_PASSWORD_HASH "
+                f"or a non-default ADMIN_PASSWORD (at least {MIN_PRODUCTION_PASSWORD_LENGTH} characters)."
+            )
+
 
 def load_env_file(env_path):
     """Load KEY=VALUE settings from a local .env file into os.environ."""
@@ -84,17 +131,23 @@ app = Flask(__name__)
 
 # Secret key used by Flask to sign session cookies.
 # Override this with a strong random value via the SECRET_KEY env var in production.
-app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-secret-change-me")
+app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", DEFAULT_SECRET_KEY)
 
-# Single password required for admin login.
-# Override via the ADMIN_PASSWORD env var before deploying.
-app.config["ADMIN_PASSWORD"] = os.environ.get("ADMIN_PASSWORD", "admin123")
+# Single password required for admin login (prefer ADMIN_PASSWORD_HASH in production).
+# Override via ADMIN_PASSWORD_HASH or ADMIN_PASSWORD before deploying.
+app.config["ADMIN_PASSWORD"] = os.environ.get("ADMIN_PASSWORD", DEFAULT_ADMIN_PASSWORD)
+app.config["ADMIN_PASSWORD_HASH"] = os.environ.get("ADMIN_PASSWORD_HASH", "").strip()
 
-# Path to the SQLite database file stored inside the project directory.
-app.config["DATABASE"] = os.path.join(app.root_path, "meetings.db")
+# Path to the SQLite database file (override via DATABASE_PATH for persistent disks or tests).
+app.config["DATABASE"] = os.environ.get(
+    "DATABASE_PATH", os.path.join(app.root_path, "meetings.db")
+)
 
 # Restrict session cookies to same-site requests by default.
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+
+# Fail fast if production is misconfigured with default or weak secrets.
+validate_production_config(app.config)
 
 # Gmail SMTP server settings (credentials are always read from GMAIL_USER / GMAIL_APP_PASSWORD).
 GMAIL_SMTP_HOST = "smtp.gmail.com"
@@ -110,6 +163,19 @@ MEETING_DURATIONS = [30, 45, 60, 120]
 MEETING_PLATFORMS = ["Google Meet", "Jitsi Meet"]
 DEFAULT_PLATFORM = "Google Meet"
 JITSI_PLATFORM = "Jitsi Meet"
+
+# Server-side field length limits and format patterns.
+MAX_TITLE_LENGTH = 200
+MAX_AGENDA_LENGTH = 5000
+MAX_LINK_LENGTH = 2000
+MAX_NAME_LENGTH = 150
+MAX_EMAIL_LENGTH = 254
+MAX_PHONE_LENGTH = 30
+MAX_TELEGRAM_ID_LENGTH = 64
+
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+PHONE_ALLOWED_RE = re.compile(r"^[+0-9()\-\s]+$")
+TELEGRAM_CHAT_ID_RE = re.compile(r"^(?:-?\d+|@[A-Za-z0-9_]{5,})$")
 
 
 # ---------------------------------------------------------------------------
@@ -277,6 +343,18 @@ def index():
     return redirect(url_for("login"))
 
 
+def verify_admin_password(entered_password):
+    """Verify the submitted admin password against hash or UTF-8 constant-time digest."""
+    password_hash = (app.config.get("ADMIN_PASSWORD_HASH") or "").strip()
+    if password_hash:
+        return check_password_hash(password_hash, entered_password)
+    expected_password = app.config.get("ADMIN_PASSWORD") or ""
+    return hmac.compare_digest(
+        entered_password.encode("utf-8"),
+        expected_password.encode("utf-8"),
+    )
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
     """Render the admin login form and verify the submitted password."""
@@ -286,10 +364,9 @@ def login():
 
     if request.method == "POST":
         entered_password = request.form.get("password", "")
-        expected_password = app.config["ADMIN_PASSWORD"]
 
-        # Use constant-time comparison to avoid timing attacks.
-        if hmac.compare_digest(entered_password, expected_password):
+        # Verify password safely (supports hashed passwords and non-ASCII UTF-8 input).
+        if verify_admin_password(entered_password):
             session.clear()
             session["is_admin"] = True
             return redirect(url_for("dashboard"))
@@ -389,17 +466,36 @@ def build_jitsi_link(meeting_id):
     return f"https://meet.jit.si/MeetingPanel-{meeting_id}-{secrets.token_hex(4)}"
 
 
+def strip_header_newlines(value):
+    """Collapse CR/LF characters into single spaces so values are safe for headers and single-line fields."""
+    return re.sub(r"[\r\n]+", " ", value or "").strip()
+
+
+def validate_https_url(url):
+    """Return True if url is a well-formed https:// URL with no whitespace or control characters."""
+    if not url or len(url) > MAX_LINK_LENGTH:
+        return False
+    if any(ch.isspace() for ch in url):
+        return False
+    parsed = urlparse(url)
+    return parsed.scheme == "https" and bool(parsed.netloc)
+
+
 def parse_meeting_form(form):
     """Extract and validate fields submitted from the Create Meeting form."""
-    meeting_type = form.get("meeting_type", "").strip()
-    title = form.get("title", "").strip()
+    meeting_type = strip_header_newlines(form.get("meeting_type", ""))
+    title = strip_header_newlines(form.get("title", ""))
     meeting_date = form.get("meeting_date", "").strip()
     meeting_time = form.get("meeting_time", "").strip()
     raw_duration = form.get("duration", "").strip()
     agenda = form.get("agenda", "").strip()
-    platform = form.get("platform", "").strip() or DEFAULT_PLATFORM
+    platform = strip_header_newlines(form.get("platform", "")) or DEFAULT_PLATFORM
     # Manual meeting link applies to Google Meet; Jitsi links are auto-generated on save.
-    meeting_link = "" if platform == JITSI_PLATFORM else form.get("meeting_link", "").strip()
+    meeting_link = (
+        ""
+        if platform == JITSI_PLATFORM
+        else strip_header_newlines(form.get("meeting_link", ""))
+    )
 
     # Convert selected participant checkbox values into integer IDs.
     selected_participant_ids = []
@@ -430,14 +526,28 @@ def parse_meeting_form(form):
         return data, "Please select a valid meeting type."
     if not title:
         return data, "Meeting title is required."
+    if len(title) > MAX_TITLE_LENGTH:
+        return data, f"Meeting title must be at most {MAX_TITLE_LENGTH} characters."
     if not meeting_date:
         return data, "Meeting date is required."
+    try:
+        datetime.strptime(meeting_date, "%Y-%m-%d")
+    except ValueError:
+        return data, "Please enter a valid meeting date (YYYY-MM-DD)."
     if not meeting_time:
         return data, "Meeting time is required."
+    try:
+        datetime.strptime(meeting_time, "%H:%M")
+    except ValueError:
+        return data, "Please enter a valid meeting time (HH:MM)."
     if duration not in MEETING_DURATIONS:
         return data, "Please select a valid meeting duration."
     if platform not in MEETING_PLATFORMS:
         return data, "Please select a valid meeting platform."
+    if meeting_link and not validate_https_url(meeting_link):
+        return data, "Meeting link must be a valid https:// URL."
+    if len(agenda) > MAX_AGENDA_LENGTH:
+        return data, f"Agenda must be at most {MAX_AGENDA_LENGTH} characters."
 
     return data, None
 
@@ -472,7 +582,7 @@ def sync_meeting_participants(meeting_id, selected_ids, valid_participant_ids):
     if valid_selected:
         placeholders = ",".join("?" for _ in valid_selected)
         db.execute(
-            f"DELETE FROM meeting_participants WHERE meeting_id = ? AND participant_id NOT IN ({placeholders})",
+            f"DELETE FROM meeting_participants WHERE meeting_id = ? AND participant_id NOT IN ({placeholders})",  # nosec B608
             [meeting_id, *valid_selected],
         )
     else:
@@ -1321,13 +1431,14 @@ def send_meeting_emails(
     """Send the announcement post (with optional PNG poster attachment) via Gmail SMTP."""
     if smtp_cls is None:
         smtp_cls = smtplib.SMTP_SSL
-    subject = f"{meeting['meeting_type']}: {meeting['title']}"
+    subject = strip_header_newlines(f"{meeting['meeting_type']}: {meeting['title']}")
+    from_email = strip_header_newlines(gmail_user)
     results = {}
     sendable = []
 
     # Separate recipients who have an email address from those missing one.
     for person in recipients:
-        to_email = (person["email"] or "").strip()
+        to_email = strip_header_newlines(person["email"] or "")
         if not to_email:
             results[person["id"]] = ("failed", "No email address saved.")
         else:
@@ -1342,28 +1453,28 @@ def send_meeting_emails(
         with smtp_cls(
             GMAIL_SMTP_HOST, GMAIL_SMTP_PORT, context=context, timeout=15
         ) as server:
-            server.login(gmail_user, gmail_app_password)
+            server.login(from_email, gmail_app_password)
 
             for participant_id, to_email in sendable:
-                msg = EmailMessage()
-                msg["From"] = gmail_user
-                msg["To"] = to_email
-                msg["Subject"] = subject
-                msg.set_content(announcement_post)
-
-                # Attach the generated PNG poster when sending in poster mode.
-                if poster_bytes is not None:
-                    msg.add_attachment(
-                        poster_bytes,
-                        maintype="image",
-                        subtype="png",
-                        filename=poster_filename,
-                    )
-
                 try:
+                    msg = EmailMessage()
+                    msg["From"] = from_email
+                    msg["To"] = to_email
+                    msg["Subject"] = subject
+                    msg.set_content(announcement_post)
+
+                    # Attach the generated PNG poster when sending in poster mode.
+                    if poster_bytes is not None:
+                        msg.add_attachment(
+                            poster_bytes,
+                            maintype="image",
+                            subtype="png",
+                            filename=poster_filename,
+                        )
+
                     server.send_message(msg)
                     results[participant_id] = ("sent", "")
-                except (smtplib.SMTPException, OSError) as exc:
+                except (smtplib.SMTPException, OSError, ValueError) as exc:
                     results[participant_id] = ("failed", str(exc))
     except (smtplib.SMTPException, OSError) as exc:
         # Connection or authentication failed before sending to remaining recipients.
@@ -1459,6 +1570,9 @@ def meeting_detail(meeting_id):
 def deliver_meeting_notifications(meeting_id, include_poster=False):
     """Send announcement (or poster) to Email-enabled and Telegram-enabled meeting participants."""
     meeting = get_meeting_or_404(meeting_id)
+    if meeting["status"] == "cancelled":
+        flash("Cannot send notifications for a cancelled meeting.", "error")
+        return redirect(url_for("meeting_detail", meeting_id=meeting_id))
     db = get_db()
 
     email_recipients = db.execute(
@@ -1617,6 +1731,9 @@ def send_meeting_poster(meeting_id):
 def send_meeting_email(meeting_id):
     """Send the meeting announcement post via Gmail SMTP to participants with Notify by Email on."""
     meeting = get_meeting_or_404(meeting_id)
+    if meeting["status"] == "cancelled":
+        flash("Cannot send notifications for a cancelled meeting.", "error")
+        return redirect(url_for("meeting_detail", meeting_id=meeting_id))
     db = get_db()
 
     # Read Gmail credentials strictly from environment variables (loaded from .env).
@@ -1751,21 +1868,52 @@ def get_participant_or_404(participant_id):
     return participant
 
 
+def validate_participant_fields(name, whatsapp_number, email, telegram_chat_id):
+    """Validate sanitized participant fields and return an error message or None."""
+    if not name:
+        return "Participant name is required."
+    if len(name) > MAX_NAME_LENGTH:
+        return f"Participant name must be at most {MAX_NAME_LENGTH} characters."
+    if email:
+        if len(email) > MAX_EMAIL_LENGTH or not EMAIL_RE.match(email):
+            return "Please enter a valid email address."
+    if whatsapp_number:
+        digits = re.sub(r"\D", "", whatsapp_number)
+        if (
+            len(whatsapp_number) > MAX_PHONE_LENGTH
+            or not PHONE_ALLOWED_RE.match(whatsapp_number)
+            or len(digits) < 7
+            or len(digits) > 15
+        ):
+            return "Please enter a valid WhatsApp phone number (7–15 digits)."
+    if telegram_chat_id:
+        if (
+            len(telegram_chat_id) > MAX_TELEGRAM_ID_LENGTH
+            or not TELEGRAM_CHAT_ID_RE.match(telegram_chat_id)
+        ):
+            return "Please enter a valid Telegram Chat ID (numeric ID or @username)."
+    return None
+
+
 def parse_participant_form(form):
     """Extract and validate participant fields submitted from an HTML form."""
     data = {
-        "name": form.get("name", "").strip(),
-        "whatsapp_number": form.get("whatsapp_number", "").strip(),
-        "email": form.get("email", "").strip(),
-        "telegram_chat_id": form.get("telegram_chat_id", "").strip(),
+        "name": strip_header_newlines(form.get("name", "")),
+        "whatsapp_number": strip_header_newlines(form.get("whatsapp_number", "")),
+        "email": strip_header_newlines(form.get("email", "")),
+        "telegram_chat_id": strip_header_newlines(form.get("telegram_chat_id", "")),
         # Checkboxes are present in form data only when checked.
         "notify_email": 1 if form.get("notify_email") else 0,
         "notify_whatsapp": 1 if form.get("notify_whatsapp") else 0,
         "notify_telegram": 1 if form.get("notify_telegram") else 0,
     }
-    if not data["name"]:
-        return data, "Participant name is required."
-    return data, None
+    error = validate_participant_fields(
+        data["name"],
+        data["whatsapp_number"],
+        data["email"],
+        data["telegram_chat_id"],
+    )
+    return data, error
 
 
 def parse_csv_bool(raw_value, default=0):
@@ -1973,24 +2121,26 @@ def import_participants():
 
         for raw_row in reader:
             row = normalize_csv_row(raw_row)
-            name = row.get("name", "")
-            if not name:
-                skipped_count += 1
-                continue
-
-            whatsapp_number = (
+            name = strip_header_newlines(row.get("name", ""))
+            whatsapp_number = strip_header_newlines(
                 row.get("whatsapp_number")
                 or row.get("whatsapp")
                 or row.get("phone")
                 or ""
             )
-            email = row.get("email", "")
-            telegram_chat_id = (
+            email = strip_header_newlines(row.get("email", ""))
+            telegram_chat_id = strip_header_newlines(
                 row.get("telegram_chat_id")
                 or row.get("telegram")
                 or row.get("chat_id")
                 or ""
             )
+
+            if validate_participant_fields(
+                name, whatsapp_number, email, telegram_chat_id
+            ):
+                skipped_count += 1
+                continue
 
             # Read toggle columns if provided; otherwise enable when contact info exists.
             raw_notify_email = row.get("notify_email", row.get("notify_by_email"))
@@ -2034,7 +2184,7 @@ def import_participants():
 
         if skipped_count:
             flash(
-                f"Imported {imported_count} participant(s). Skipped {skipped_count} row(s) without a name.",
+                f"Imported {imported_count} participant(s). Skipped {skipped_count} invalid row(s).",
                 "success",
             )
         else:
@@ -2057,14 +2207,12 @@ if __name__ == "__main__":
     port = int(os.environ.get("PORT") or 5000)
 
     # Keep debug mode off in production; enable it locally only with FLASK_DEBUG=true.
-    is_production = (
-        bool(os.environ.get("RENDER"))
-        or os.environ.get("FLASK_ENV", "").lower() == "production"
-    )
     debug = (
-        not is_production
+        not is_production_env()
         and os.environ.get("FLASK_DEBUG", "false").lower() in ("1", "true", "yes")
     )
 
-    # Bind to 0.0.0.0 so the app is reachable from outside the container on Render.
-    app.run(host="0.0.0.0", port=port, debug=debug)
+    # Bind to 0.0.0.0 in production/containers (e.g., Render), and 127.0.0.1 locally.
+    default_host = "0.0.0.0" if is_production_env() else "127.0.0.1"  # nosec B104
+    host = os.environ.get("HOST", default_host)
+    app.run(host=host, port=port, debug=debug)
