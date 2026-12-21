@@ -109,8 +109,9 @@
                                 method="post"
                                 action="{{ url_for('cancel_meeting', meeting_id=meeting.id) }}"
                                 class="inline-form"
-                                onsubmit="return confirm('Cancel this meeting?');"
+                                data-confirm="Cancel this meeting?"
                             >
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                 <button type="submit" class="btn btn-danger btn-xs">Cancel</button>
                             </form>
                         </div>
@@ -169,37 +170,4 @@
     </div>
 </details>
 {% endif %}
-
-<!-- Live client-side search filter for the meetings list -->
-<script>
-    (function () {
-        const searchInput = document.getElementById("meeting-search");
-        const list = document.getElementById("meetings-list");
-        const countEl = document.getElementById("search-count");
-        const emptyEl = document.getElementById("no-search-results");
-        if (!searchInput || !list) return;
-
-        const items = Array.from(list.querySelectorAll(".meeting-card"));
-        const total = items.length;
-
-        searchInput.addEventListener("input", function () {
-            const query = searchInput.value.trim().toLowerCase();
-            let visible = 0;
-
-            items.forEach(function (item) {
-                const haystack = item.getAttribute("data-search") || "";
-                const matched = !query || haystack.indexOf(query) !== -1;
-                item.style.display = matched ? "" : "none";
-                if (matched) visible += 1;
-            });
-
-            if (countEl) {
-                countEl.textContent = visible + " of " + total;
-            }
-            if (emptyEl) {
-                emptyEl.hidden = visible > 0;
-            }
-        });
-    })();
-</script>
 {% endblock %}

@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+
+{% block title %}Audit Log — Meeting Panel{% endblock %}
+
+{% block content %}
+<section class="card">
+    <div class="card-header">
+        <div>
+            <h1>Activity Audit Log</h1>
+            <p class="muted subtitle">Most recent {{ logs|length }} admin actions</p>
+        </div>
+        <div class="actions-inline actions-wrap-sm">
+            <a href="{{ url_for('list_admins') }}" class="btn btn-secondary btn-sm">Admins</a>
+            <a href="{{ url_for('dashboard') }}" class="btn btn-secondary btn-sm">Dashboard</a>
+        </div>
+    </div>
+
+    {% if logs %}
+        <div class="participant-cards">
+            {% for entry in logs %}
+                <article class="participant-card">
+                    <div class="card-row">
+                        <div>
+                            <span class="participant-name">{{ entry.action }}</span>
+                            <span class="cell-muted contact-inline">
+                                {{ entry.admin_email or "system" }}
+                                {% if entry.target_type %}
+                                    · {{ entry.target_type }}{% if entry.target_id %} #{{ entry.target_id }}{% endif %}
+                                {% endif %}
+                            </span>
+                        </div>
+                        <span class="cell-muted">{{ entry.created_at }}</span>
+                    </div>
+                    {% if entry.details %}
+                        <div class="meeting-agenda">{{ entry.details }}</div>
+                    {% endif %}
+                </article>
+            {% endfor %}
+        </div>
+    {% else %}
+        <div class="empty-state">
+            <p>No admin activity recorded yet.</p>
+        </div>
+    {% endif %}
+</section>
+{% endblock %}

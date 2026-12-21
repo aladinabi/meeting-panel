@@ -6,8 +6,10 @@ Follow these rules in every session working on this repository.
 - **Never commit secrets or local databases:** `.env`, `meetings.db`, `*.db`, and `.coverage` must stay untracked.
 - **Env-only credentials:** Read `SECRET_KEY`, `ADMIN_PASSWORD`, `ADMIN_PASSWORD_HASH`, `GMAIL_USER`, `GMAIL_APP_PASSWORD`, and `TELEGRAM_BOT_TOKEN` exclusively from environment variables. Never log or flash secret values.
 - **Production fail-fast:** Keep `validate_production_config()` enforced when `RENDER` or `FLASK_ENV=production` is set.
-- **Auth on every admin route:** Every route except `/`, `/login`, and health endpoints must be decorated with `@login_required`.
-- **Parameterized SQL only:** Never interpolate user input into SQL strings. Only static column names or `?` placeholder counts may be formatted.
+- **Auth on every admin route:** Every route except `/`, `/login`, and `/healthz` must be decorated with `@login_required`.
+- **CSRF on every POST form:** Every `<form method="post">` must include `<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">`.
+- **Strict CSP (no inline JS):** Keep all JavaScript in `static/js/` and use `data-confirm` instead of inline `onsubmit` handlers.
+- **Parameterized SQL only:** Never interpolate user input into SQL strings. Only static column names or named placeholder lists may be formatted.
 - **Sanitize single-line & header fields:** Strip `\r`/`\n` with `strip_header_newlines()` before storing titles, emails, or setting email headers.
 - **Cancelled meetings:** Never allow notification sending for meetings with `status == 'cancelled'`.
 

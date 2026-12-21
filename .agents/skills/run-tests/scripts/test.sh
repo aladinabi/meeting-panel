@@ -14,9 +14,9 @@ echo "==> ruff check"
 .venv/bin/ruff check .
 
 echo "==> pytest with coverage"
-.venv/bin/pytest --cov=app --cov-report=term-missing --cov-fail-under=70
+.venv/bin/pytest --cov=app --cov=db --cov-report=term-missing --cov-fail-under=70
 
 echo "==> bandit security scan"
-.venv/bin/bandit -q -r app.py
+.venv/bin/bandit -q -r app.py db.py
 
 echo "All checks passed."

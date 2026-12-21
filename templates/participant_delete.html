@@ -24,6 +24,7 @@
 
     <!-- Deletion is performed via POST to prevent accidental deletes on GET -->
     <form method="post" class="actions form-actions">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <button type="submit" class="btn btn-danger">Confirm Delete</button>
         <a href="{{ url_for('list_participants') }}" class="btn btn-secondary">Cancel</a>
     </form>

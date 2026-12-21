@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+
+{% block title %}Admins — Meeting Panel{% endblock %}
+
+{% block content %}
+<section class="card section-gap">
+    <div class="card-header">
+        <div>
+            <h1>Admin Accounts</h1>
+            <p class="muted subtitle">{{ admins|length }} total</p>
+        </div>
+        <div class="actions-inline actions-wrap-sm">
+            <a href="{{ url_for('audit_log') }}" class="btn btn-secondary btn-sm">Audit Log</a>
+            <a href="{{ url_for('dashboard') }}" class="btn btn-secondary btn-sm">Dashboard</a>
+        </div>
+    </div>
+
+    <div class="participant-cards">
+        {% for admin in admins %}
+            <article class="participant-card">
+                <div class="card-row">
+                    <div>
+                        <span class="participant-name">{{ admin.name }}</span>
+                        <span class="cell-muted contact-inline">{{ admin.email }}</span>
+                        {% if admin.id|string == current_user.id %}
+                            <span class="pill pill-on">You</span>
+                        {% endif %}
+                    </div>
+                    <span class="pill {{ 'pill-sent' if admin.is_active else 'pill-failed' }}">
+                        {{ "Active" if admin.is_active else "Inactive" }}
+                    </span>
+                </div>
+
+                <div class="card-row meeting-foot-row">
+                    <form
+                        method="post"
+                        action="{{ url_for('reset_admin_password', admin_id=admin.id) }}"
+                        class="actions-inline"
+                    >
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <input
+                            type="password"
+                            name="password"
+                            placeholder="New password (12+ chars)"
+                            minlength="12"
+                            required
+                        >
+                        <button type="submit" class="btn btn-secondary btn-xs">Reset Password</button>
+                    </form>
+
+                    {% if admin.id|string != current_user.id %}
+                        <form
+                            method="post"
+                            action="{{ url_for('toggle_admin', admin_id=admin.id) }}"
+                            class="inline-form"
+                            data-confirm="{{ 'Deactivate' if admin.is_active else 'Activate' }} {{ admin.email }}?"
+                        >
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <button type="submit" class="btn {{ 'btn-danger' if admin.is_active else 'btn-primary' }} btn-xs">
+                                {{ "Deactivate" if admin.is_active else "Activate" }}
+                            </button>
+                        </form>
+                    {% endif %}
+                </div>
+            </article>
+        {% endfor %}
+    </div>
+</section>
+
+<section class="card form-card">
+    <h2>Add New Admin</h2>
+    <form method="post" action="{{ url_for('add_admin') }}" class="form-stack">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+        <label for="admin-name">Name *</label>
+        <input type="text" id="admin-name" name="name" placeholder="Full name" required>
+
+        <label for="admin-email">Email *</label>
+        <input type="email" id="admin-email" name="email" placeholder="colleague@example.com" required>
+
+        <label for="admin-password">Password (min 12 characters) *</label>
+        <input type="password" id="admin-password" name="password" minlength="12" required>
+
+        <div class="actions form-actions">
+            <button type="submit" class="btn btn-primary btn-sm">Add Admin</button>
+        </div>
+    </form>
+</section>
+{% endblock %}
