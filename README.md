@@ -5,7 +5,7 @@ A minimal admin-only meeting scheduling web app built with Python Flask and SQLi
 ## Project Structure
 
 - `app.py` — Flask app, `.env` loader, SQLite helpers (`meetings`, `participants`, and `meeting_participants` tables), single-password admin auth, dashboard, meeting create/edit/duplicate/cancel/detail, ICS & 1080x1080 PNG poster downloads, Gmail SMTP email + Telegram Bot API sending, and participant CRUD + CSV import routes.
-- `.env.example` — Template for local environment variables (`GMAIL_USER`, `GMAIL_APP_PASSWORD`, `TELEGRAM_BOT_TOKEN`, `ADMIN_PASSWORD`, `SECRET_KEY`). Copy to `.env` (which is ignored by git).
+- `.env.example` — Template for local environment variables (`GMAIL_USER`, `GMAIL_APP_PASSWORD`, `TELEGRAM_BOT_TOKEN`, `ADMIN_PASSWORD`, `ADMIN_PASSWORD_HASH`, `SECRET_KEY`, `DATABASE_PATH`). Copy to `.env` (which is ignored by git).
 - `templates/base.html` — Shared page layout, header, and flash messages.
 - `templates/login.html` — Single-password admin login page.
 - `templates/dashboard.html` — Admin dashboard listing upcoming meetings (hiding cancelled meetings in a collapsed section) with Edit, Duplicate, and Cancel actions.
@@ -16,7 +16,10 @@ A minimal admin-only meeting scheduling web app built with Python Flask and SQLi
 - `templates/participant_delete.html` — Delete confirmation page.
 - `templates/participants_import.html` — CSV upload page for bulk importing participants.
 - `static/style.css` — Minimal styling.
-- `requirements.txt` — Python dependencies.
+- `requirements.txt` & `requirements-dev.txt` — Runtime and dev/CI dependencies.
+- `tests/` — Automated `pytest` suite (`conftest.py`, `test_app.py`).
+- `AGENTS.md` & `.agents/skills/run-tests/` — Repository conventions and reusable test-runner skill.
+- `.github/` — GitHub Actions CI (`ci.yml`), Gitleaks secret scanning (`gitleaks.yml`), and Dependabot (`dependabot.yml`).
 
 ## Quick Start
 
@@ -26,8 +29,16 @@ source .venv/bin/activate
 pip install -r requirements.txt
 
 # Copy .env.example to .env and set GMAIL_USER, GMAIL_APP_PASSWORD,
-# TELEGRAM_BOT_TOKEN, ADMIN_PASSWORD, and SECRET_KEY
+# TELEGRAM_BOT_TOKEN, ADMIN_PASSWORD (or ADMIN_PASSWORD_HASH), and SECRET_KEY
 cp .env.example .env
 
 python app.py
 ```
+
+## Testing & Quality Checks
+
+```bash
+bash .agents/skills/run-tests/scripts/test.sh
+```
+
+This runs `ruff check`, `pytest --cov=app --cov-fail-under=70`, and `bandit` locally (matching GitHub Actions CI).

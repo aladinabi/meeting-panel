@@ -99,7 +99,7 @@
         </div>
 
         <!-- Send announcement text or PNG poster via Email + Telegram to enabled participants -->
-        {% if participants %}
+        {% if participants and meeting.status != 'cancelled' %}
             <div class="actions-inline actions-wrap-sm">
                 <form
                     method="post"

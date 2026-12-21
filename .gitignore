@@ -1,5 +1,8 @@
 .venv/
 __pycache__/
 *.pyc
-meetings.db
+*.db
 .env
+.coverage
+.pytest_cache/
+.ruff_cache/

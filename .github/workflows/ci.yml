@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-test-security:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint with ruff
+        run: ruff check .
+
+      - name: Run pytest with coverage
+        run: pytest --cov=app --cov-report=term-missing --cov-fail-under=70
+
+      - name: Static security scan (bandit)
+        run: bandit -q -r app.py
+
+      - name: Dependency vulnerability audit (pip-audit)
+        run: pip-audit -r requirements.txt
+
+      - name: Smoke test gunicorn boot
+        env:
+          DATABASE_PATH: /tmp/smoke-meetings.db
+        run: |
+          gunicorn "app:app" --bind 127.0.0.1:8000 --workers 1 &
+          GUNICORN_PID=$!
+          trap 'kill "$GUNICORN_PID" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8000/login >/dev/null; then
+              echo "Gunicorn smoke test passed."
+              exit 0
+            fi
+            sleep 0.5
+          done
+          echo "Gunicorn failed to respond on /login" >&2
+          exit 1
