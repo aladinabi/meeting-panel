@@ -5,24 +5,56 @@ from unittest.mock import MagicMock
 
 import pytest
 from PIL import Image
+from sqlalchemy import text
 from werkzeug.security import generate_password_hash
 
 import app as meeting_app
+import db as database
 
 # ---------------------------------------------------------------------------
-# Auth & Production Secret Validation (A1, B2)
+# Database URL Normalization & Health Check
+# ---------------------------------------------------------------------------
+
+
+def test_normalize_database_url():
+    assert database.normalize_database_url("", "/tmp/x.db") == "sqlite:////tmp/x.db"
+    assert (
+        database.normalize_database_url("postgres://u:p@h/db", "/tmp/x.db")
+        == "postgresql+psycopg://u:p@h/db"
+    )
+    assert (
+        database.normalize_database_url("postgresql://u:p@h/db?sslmode=require", "/tmp/x.db")
+        == "postgresql+psycopg://u:p@h/db?sslmode=require"
+    )
+
+
+def test_healthz_and_security_headers(client):
+    resp = client.get("/healthz")
+    assert resp.status_code == 200
+    assert resp.get_json() == {"status": "ok"}
+    assert resp.headers["X-Frame-Options"] == "DENY"
+    assert resp.headers["X-Content-Type-Options"] == "nosniff"
+    assert "script-src 'self'" in resp.headers["Content-Security-Policy"]
+
+
+# ---------------------------------------------------------------------------
+# Multi-Admin Auth, CSRF, Rate Limiting & Production Secrets
 # ---------------------------------------------------------------------------
 
 
 def test_login_non_ascii_password_does_not_500(client):
-    resp = client.post("/login", data={"password": "pásswörd-é-🚀"})
+    resp = client.post(
+        "/login", data={"email": "admin@test.local", "password": "pásswörd-é-🚀"}
+    )
     assert resp.status_code == 200
-    assert b"Invalid admin password" in resp.data
+    assert b"Invalid email or password" in resp.data
 
 
 def test_login_success_and_logout(client):
     resp = client.post(
-        "/login", data={"password": "test-admin-password"}, follow_redirects=False
+        "/login",
+        data={"email": "admin@test.local", "password": "test-admin-password"},
+        follow_redirects=False,
     )
     assert resp.status_code == 302
     assert resp.headers["Location"].endswith("/dashboard")
@@ -36,22 +68,117 @@ def test_login_success_and_logout(client):
 
     dash_after = client.get("/dashboard", follow_redirects=False)
     assert dash_after.status_code == 302
-    assert dash_after.headers["Location"].endswith("/login")
+    assert "/login" in dash_after.headers["Location"]
 
 
-def test_login_with_password_hash(client, app_instance, monkeypatch):
+def test_login_with_bootstrapped_password_hash(tmp_path, monkeypatch):
+    db_path = tmp_path / "hashed.db"
     pw_hash = generate_password_hash("süper-secret-pw-123")
-    monkeypatch.setitem(app_instance.config, "ADMIN_PASSWORD_HASH", pw_hash)
+    monkeypatch.setitem(meeting_app.app.config, "TESTING", True)
+    monkeypatch.setitem(meeting_app.app.config, "DATABASE_URL", "")
+    monkeypatch.setitem(meeting_app.app.config, "DATABASE", str(db_path))
+    monkeypatch.setitem(meeting_app.app.config, "ADMIN_EMAIL", "hash@test.local")
+    monkeypatch.setitem(meeting_app.app.config, "ADMIN_PASSWORD_HASH", pw_hash)
+    monkeypatch.setitem(meeting_app.app.config, "WTF_CSRF_ENABLED", False)
+    meeting_app.limiter.reset()
 
-    bad = client.post("/login", data={"password": "wrong"})
+    with meeting_app.app.app_context():
+        meeting_app.init_db()
+
+    c = meeting_app.app.test_client()
+    bad = c.post("/login", data={"email": "hash@test.local", "password": "wrong"})
     assert bad.status_code == 200
-    assert b"Invalid admin password" in bad.data
+    assert b"Invalid email or password" in bad.data
 
-    good = client.post(
-        "/login", data={"password": "süper-secret-pw-123"}, follow_redirects=False
+    good = c.post(
+        "/login",
+        data={"email": "hash@test.local", "password": "süper-secret-pw-123"},
+        follow_redirects=False,
     )
     assert good.status_code == 302
     assert good.headers["Location"].endswith("/dashboard")
+
+
+def test_csrf_protection_blocks_missing_token(app_instance, monkeypatch):
+    monkeypatch.setitem(app_instance.config, "WTF_CSRF_ENABLED", True)
+    c = app_instance.test_client()
+    resp = c.post(
+        "/login",
+        data={"email": "admin@test.local", "password": "test-admin-password"},
+    )
+    assert resp.status_code == 400
+    assert b"Security Check Failed" in resp.data
+
+
+def test_login_rate_limiting_returns_429(client):
+    for _ in range(5):
+        r = client.post(
+            "/login", data={"email": "admin@test.local", "password": "wrong-password"}
+        )
+        assert r.status_code == 200
+
+    blocked = client.post(
+        "/login", data={"email": "admin@test.local", "password": "wrong-password"}
+    )
+    assert blocked.status_code == 429
+    assert b"Too Many Attempts" in blocked.data
+
+
+def test_multi_admin_crud_and_audit_log(auth_client):
+    # Add second admin
+    add_resp = auth_client.post(
+        "/admins/add",
+        data={
+            "name": "Second Admin",
+            "email": "second@test.local",
+            "password": "second-strong-password",
+        },
+        follow_redirects=True,
+    )
+    assert add_resp.status_code == 200
+    assert b"second@test.local" in add_resp.data
+
+    with meeting_app.app.app_context():
+        second_id = meeting_app.get_db().execute(
+            text("SELECT id FROM admins WHERE email = :email"),
+            {"email": "second@test.local"},
+        ).scalar_one()
+
+    # Reset second admin's password
+    reset_resp = auth_client.post(
+        f"/admins/{second_id}/reset-password",
+        data={"password": "new-strong-password-99"},
+        follow_redirects=True,
+    )
+    assert reset_resp.status_code == 200
+    assert b"Updated password" in reset_resp.data
+
+    # Deactivate second admin
+    toggle_resp = auth_client.post(
+        f"/admins/{second_id}/toggle", follow_redirects=True
+    )
+    assert toggle_resp.status_code == 200
+    assert b"deactivated" in toggle_resp.data
+
+    # Cannot deactivate self
+    self_resp = auth_client.post("/admins/1/toggle", follow_redirects=True)
+    assert self_resp.status_code == 200
+    assert b"cannot deactivate your own" in self_resp.data
+
+    # Audit log page lists recorded actions
+    log_resp = auth_client.get("/audit-log")
+    assert log_resp.status_code == 200
+    assert b"admin.create" in log_resp.data
+    assert b"admin.toggle_active" in log_resp.data
+
+    # Deactivated admin cannot log in
+    other_client = meeting_app.app.test_client()
+    login_resp = other_client.post(
+        "/login",
+        data={"email": "second@test.local", "password": "new-strong-password-99"},
+    )
+    assert login_resp.status_code == 200
+    assert b"Invalid email or password" in login_resp.data
 
 
 def test_validate_production_config_rejects_defaults():
@@ -120,7 +247,7 @@ def test_validate_production_config_noop_in_dev():
 
 
 # ---------------------------------------------------------------------------
-# Meeting CRUD, Validation, Duplicate, Cancel (A2, A4)
+# Meeting CRUD, Validation, Duplicate, Cancel
 # ---------------------------------------------------------------------------
 
 
@@ -138,10 +265,9 @@ def _create_participant(auth_client, **overrides):
     resp = auth_client.post("/participants/add", data=data, follow_redirects=False)
     assert resp.status_code == 302
     with meeting_app.app.app_context():
-        row = meeting_app.get_db().execute(
-            "SELECT id FROM participants ORDER BY id DESC LIMIT 1"
-        ).fetchone()
-        return row["id"]
+        return meeting_app.get_db().execute(
+            text("SELECT id FROM participants ORDER BY id DESC LIMIT 1")
+        ).scalar_one()
 
 
 def _create_meeting(auth_client, participant_ids=None, **overrides):
@@ -161,15 +287,16 @@ def _create_meeting(auth_client, participant_ids=None, **overrides):
     resp = auth_client.post("/meetings/create", data=data, follow_redirects=False)
     assert resp.status_code == 302
     with meeting_app.app.app_context():
-        row = meeting_app.get_db().execute(
-            "SELECT id FROM meetings ORDER BY id DESC LIMIT 1"
-        ).fetchone()
-        return row["id"]
+        return meeting_app.get_db().execute(
+            text("SELECT id FROM meetings ORDER BY id DESC LIMIT 1")
+        ).scalar_one()
 
 
 def test_meeting_create_edit_duplicate_cancel_flow(auth_client):
     pid = _create_participant(auth_client)
-    mid = _create_meeting(auth_client, participant_ids=[pid], platform="Jitsi Meet", meeting_link="")
+    mid = _create_meeting(
+        auth_client, participant_ids=[pid], platform="Jitsi Meet", meeting_link=""
+    )
 
     with meeting_app.app.app_context():
         row = meeting_app.get_meeting_or_404(mid)
@@ -261,7 +388,7 @@ def test_meeting_title_newlines_are_stripped(auth_client):
 
 
 # ---------------------------------------------------------------------------
-# Cancelled Meeting Send Guard & Notification Delivery (A2, A4, A9)
+# Cancelled Meeting Send Guard & Notification Delivery
 # ---------------------------------------------------------------------------
 
 
@@ -402,7 +529,7 @@ def test_send_telegram_messages_text_and_photo():
 
 
 # ---------------------------------------------------------------------------
-# Participant CRUD & CSV Import (A4, A9)
+# Participant CRUD & CSV Import
 # ---------------------------------------------------------------------------
 
 
@@ -465,7 +592,7 @@ def test_participant_crud_and_csv_import(auth_client):
 
 
 # ---------------------------------------------------------------------------
-# ICS, Links, and Poster Generation (A9)
+# ICS, Links, and Poster Generation
 # ---------------------------------------------------------------------------
 
 

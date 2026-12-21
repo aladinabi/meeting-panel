@@ -23,6 +23,7 @@ Bob Jones,+15559876543,bob@example.com,,yes,no,no</pre>
 
     <!-- Multipart form required for file uploads -->
     <form method="post" enctype="multipart/form-data" class="form-stack">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <label for="csv_file">CSV File *</label>
         <input
             type="file"

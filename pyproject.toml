@@ -4,7 +4,7 @@ testpaths = ["tests"]
 addopts = "-q"
 
 [tool.coverage.run]
-source = ["app"]
+source = ["app", "db"]
 omit = ["tests/*"]
 
 [tool.coverage.report]
@@ -20,5 +20,5 @@ select = ["E", "F", "W", "B", "I"]
 ignore = ["E501"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app"]
+known-first-party = ["app", "db"]
 combine-as-imports = true

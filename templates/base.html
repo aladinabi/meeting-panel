@@ -12,11 +12,18 @@
         <div class="container topbar-inner">
             <a class="brand" href="{{ url_for('index') }}">Meeting Panel</a>
 
-            <!-- Show Logout button only when the admin is signed in -->
-            {% if session.get('is_admin') %}
-            <form method="post" action="{{ url_for('logout') }}">
-                <button type="submit" class="btn btn-secondary">Log Out</button>
-            </form>
+            <!-- Show admin nav and Logout button only when signed in -->
+            {% if current_user.is_authenticated %}
+            <div class="actions-inline actions-wrap-sm">
+                <a href="{{ url_for('dashboard') }}" class="btn btn-secondary btn-xs">Dashboard</a>
+                <a href="{{ url_for('list_participants') }}" class="btn btn-secondary btn-xs">Participants</a>
+                <a href="{{ url_for('list_admins') }}" class="btn btn-secondary btn-xs">Admins</a>
+                <a href="{{ url_for('audit_log') }}" class="btn btn-secondary btn-xs">Audit Log</a>
+                <form method="post" action="{{ url_for('logout') }}" class="inline-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="btn btn-secondary btn-xs">Log Out</button>
+                </form>
+            </div>
             {% endif %}
         </div>
     </header>
@@ -25,7 +32,7 @@
         <!-- Flash notifications (e.g., login errors or logout confirmation) -->
         {% with messages = get_flashed_messages(with_categories=true) %}
             {% if messages %}
-                <div class="flash-list">
+                <div class="flash-list" role="status" aria-live="polite">
                     {% for category, message in messages %}
                         <div class="flash flash-{{ category }}">{{ message }}</div>
                     {% endfor %}
@@ -36,5 +43,6 @@
         <!-- Page-specific content goes here -->
         {% block content %}{% endblock %}
     </main>
+    <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
 </body>
 </html>

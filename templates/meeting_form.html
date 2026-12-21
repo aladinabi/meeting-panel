@@ -23,6 +23,7 @@
 
     <!-- Shared form for creating, editing, or duplicating a meeting -->
     <form method="post" class="form-stack">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <label for="meeting_type">Meeting Type *</label>
         <select id="meeting_type" name="meeting_type" required>
             {% for option in meeting_types %}
@@ -154,23 +155,4 @@
         </div>
     </form>
 </section>
-
-<!-- Toggle manual link field vs. auto-generated Jitsi Meet note -->
-<script>
-    (function () {
-        const platformSelect = document.getElementById("platform");
-        const linkGroup = document.getElementById("meeting-link-group");
-        const jitsiNote = document.getElementById("jitsi-link-note");
-        if (!platformSelect || !linkGroup || !jitsiNote) return;
-
-        function updateLinkField() {
-            const isJitsi = platformSelect.value === "Jitsi Meet";
-            linkGroup.hidden = isJitsi;
-            jitsiNote.hidden = !isJitsi;
-        }
-
-        platformSelect.addEventListener("change", updateLinkField);
-        updateLinkField();
-    })();
-</script>
 {% endblock %}

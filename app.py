@@ -11,21 +11,18 @@ This file sets up:
 """
 
 import csv
-import hmac
 import io
 import json
 import os
 import re
 import secrets
 import smtplib
-import sqlite3
 import ssl
 import urllib.error
 import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
-from functools import wraps
 from urllib.parse import quote, urlparse
 
 try:
@@ -41,13 +38,29 @@ from flask import (
     abort,
     flash,
     g,
+    jsonify,
     redirect,
     render_template,
     request,
     session,
     url_for,
 )
-from werkzeug.security import check_password_hash
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
+from flask_login import (
+    LoginManager,
+    UserMixin,
+    current_user,
+    login_required,
+    login_user,
+    logout_user,
+)
+from flask_wtf.csrf import CSRFError, CSRFProtect
+from sqlalchemy import text
+from werkzeug.middleware.proxy_fix import ProxyFix
+from werkzeug.security import check_password_hash, generate_password_hash
+
+import db as database
 
 # ---------------------------------------------------------------------------
 # 1. Environment (.env) & Flask Application Setup
@@ -56,6 +69,7 @@ from werkzeug.security import check_password_hash
 # Dev-only fallback sentinels (explicitly rejected by validate_production_config in production).
 DEFAULT_SECRET_KEY = "dev-secret-change-me"  # nosec B105
 DEFAULT_ADMIN_PASSWORD = "admin123"  # nosec B105
+DEFAULT_ADMIN_EMAIL = "admin@meeting-panel.local"
 MIN_PRODUCTION_SECRET_LENGTH = 16
 MIN_PRODUCTION_PASSWORD_LENGTH = 12
 
@@ -128,26 +142,47 @@ def load_env_file(env_path):
 load_env_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
 app = Flask(__name__)
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 
 # Secret key used by Flask to sign session cookies.
 # Override this with a strong random value via the SECRET_KEY env var in production.
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", DEFAULT_SECRET_KEY)
 
-# Single password required for admin login (prefer ADMIN_PASSWORD_HASH in production).
-# Override via ADMIN_PASSWORD_HASH or ADMIN_PASSWORD before deploying.
+# Bootstrap admin credentials (used to seed the initial admin account on first run).
+app.config["ADMIN_EMAIL"] = (
+    os.environ.get("ADMIN_EMAIL", DEFAULT_ADMIN_EMAIL).strip().lower()
+    or DEFAULT_ADMIN_EMAIL
+)
 app.config["ADMIN_PASSWORD"] = os.environ.get("ADMIN_PASSWORD", DEFAULT_ADMIN_PASSWORD)
 app.config["ADMIN_PASSWORD_HASH"] = os.environ.get("ADMIN_PASSWORD_HASH", "").strip()
 
-# Path to the SQLite database file (override via DATABASE_PATH for persistent disks or tests).
+# Database configuration: PostgreSQL via DATABASE_URL in production, SQLite locally.
+app.config["DATABASE_URL"] = os.environ.get("DATABASE_URL", "").strip()
 app.config["DATABASE"] = os.environ.get(
     "DATABASE_PATH", os.path.join(app.root_path, "meetings.db")
 )
 
-# Restrict session cookies to same-site requests by default.
+# Session cookie hardening.
+app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = is_production_env()
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(hours=12)
+app.config["WTF_CSRF_TIME_LIMIT"] = 3600
 
 # Fail fast if production is misconfigured with default or weak secrets.
 validate_production_config(app.config)
+
+# Extensions: CSRF protection, multi-admin login manager, and rate limiter.
+csrf = CSRFProtect(app)
+login_manager = LoginManager(app)
+login_manager.login_view = "login"
+login_manager.login_message_category = "info"
+limiter = Limiter(
+    key_func=get_remote_address,
+    app=app,
+    storage_uri="memory://",
+    default_limits=[],
+)
 
 # Gmail SMTP server settings (credentials are always read from GMAIL_USER / GMAIL_APP_PASSWORD).
 GMAIL_SMTP_HOST = "smtp.gmail.com"
@@ -179,17 +214,80 @@ TELEGRAM_CHAT_ID_RE = re.compile(r"^(?:-?\d+|@[A-Za-z0-9_]{5,})$")
 
 
 # ---------------------------------------------------------------------------
-# 2. SQLite Database Helpers
+# 1b. Security Headers & Error Handlers
 # ---------------------------------------------------------------------------
 
+@app.after_request
+def apply_security_headers(response):
+    """Attach baseline HTTP security headers to every response."""
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self'; style-src 'self'; "
+        "img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'self'",
+    )
+    return response
+
+
+@app.errorhandler(CSRFError)
+def handle_csrf_error(error):
+    """Return a clean 400 response when CSRF validation fails."""
+    return render_template(
+        "error.html",
+        code=400,
+        title="Security Check Failed",
+        message=error.description or "The form session expired or the CSRF token was invalid. Please go back and try again.",
+    ), 400
+
+
+@app.errorhandler(404)
+def handle_not_found(_error):
+    """Render a branded 404 Not Found page."""
+    return render_template(
+        "error.html",
+        code=404,
+        title="Page Not Found",
+        message="The page or record you requested does not exist.",
+    ), 404
+
+
+@app.errorhandler(429)
+def handle_rate_limit(_error):
+    """Render a friendly 429 Too Many Requests page."""
+    return render_template(
+        "error.html",
+        code=429,
+        title="Too Many Attempts",
+        message="Too many login attempts from your network. Please wait a minute and try again.",
+    ), 429
+
+
+@app.errorhandler(500)
+def handle_server_error(_error):
+    """Render a branded 500 Internal Server Error page."""
+    return render_template(
+        "error.html",
+        code=500,
+        title="Something Went Wrong",
+        message="An unexpected server error occurred. Please try again shortly.",
+    ), 500
+
+
+# ---------------------------------------------------------------------------
+# 2. Database Helpers (SQLAlchemy Core — PostgreSQL & SQLite)
+# ---------------------------------------------------------------------------
+
+def get_engine():
+    """Return the SQLAlchemy Engine for the configured DATABASE_URL or DATABASE path."""
+    return database.get_engine(app.config.get("DATABASE_URL"), app.config["DATABASE"])
+
+
 def get_db():
-    """Open a SQLite connection for the current request, reusing it if already open."""
+    """Open a database connection for the current request, reusing it if already open."""
     if "db" not in g:
-        g.db = sqlite3.connect(app.config["DATABASE"])
-        # Return rows that behave like dictionaries (access columns by name).
-        g.db.row_factory = sqlite3.Row
-        # Enforce foreign key constraints (e.g., ON DELETE CASCADE).
-        g.db.execute("PRAGMA foreign_keys = ON")
+        g.db = get_engine().connect()
     return g.db
 
 
@@ -201,188 +299,332 @@ def close_db(exception=None):
         db.close()
 
 
-def init_db():
-    """Create the database tables if they do not already exist."""
+def ensure_bootstrap_admin():
+    """Seed the primary admin account on first boot if the admins table is empty."""
     db = get_db()
+    count = db.execute(text("SELECT COUNT(*) FROM admins")).scalar_one()
+    if count > 0:
+        return
 
-    # Core meetings table storing schedule details, agenda, link, and status.
-    # status is 'scheduled' by default and changes to 'cancelled' when cancelled.
-    db.execute(
-        """
-        CREATE TABLE IF NOT EXISTS meetings (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            meeting_type TEXT NOT NULL DEFAULT 'Meeting',
-            title TEXT NOT NULL,
-            meeting_date TEXT NOT NULL,
-            meeting_time TEXT NOT NULL,
-            duration INTEGER NOT NULL DEFAULT 60,
-            agenda TEXT DEFAULT '',
-            platform TEXT NOT NULL DEFAULT 'Google Meet',
-            meeting_link TEXT DEFAULT '',
-            status TEXT NOT NULL DEFAULT 'scheduled',
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    email = (app.config.get("ADMIN_EMAIL") or DEFAULT_ADMIN_EMAIL).strip().lower()
+    password_hash = (app.config.get("ADMIN_PASSWORD_HASH") or "").strip()
+    if not password_hash:
+        password_hash = generate_password_hash(
+            app.config.get("ADMIN_PASSWORD") or DEFAULT_ADMIN_PASSWORD
         )
-        """
-    )
 
-    # Upgrade existing databases by adding any new columns missing from meetings.
-    existing_columns = {
-        row["name"] for row in db.execute("PRAGMA table_info(meetings)").fetchall()
-    }
-    required_columns = {
-        "meeting_type": "TEXT NOT NULL DEFAULT 'Meeting'",
-        "duration": "INTEGER NOT NULL DEFAULT 60",
-        "agenda": "TEXT DEFAULT ''",
-        "platform": "TEXT NOT NULL DEFAULT 'Google Meet'",
-        "meeting_link": "TEXT DEFAULT ''",
-        "status": "TEXT NOT NULL DEFAULT 'scheduled'",
-    }
-    for column_name, column_def in required_columns.items():
-        if column_name not in existing_columns:
-            db.execute(f"ALTER TABLE meetings ADD COLUMN {column_name} {column_def}")
-
-    # Participants who can be invited to meetings and notified via email, WhatsApp, or Telegram.
-    # notify_email, notify_whatsapp, and notify_telegram store booleans as 1 (on) or 0 (off).
     db.execute(
-        """
-        CREATE TABLE IF NOT EXISTS participants (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL,
-            whatsapp_number TEXT DEFAULT '',
-            email TEXT DEFAULT '',
-            telegram_chat_id TEXT DEFAULT '',
-            notify_email INTEGER NOT NULL DEFAULT 0,
-            notify_whatsapp INTEGER NOT NULL DEFAULT 0,
-            notify_telegram INTEGER NOT NULL DEFAULT 0,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-        """
+        text(
+            """
+            INSERT INTO admins (email, name, password_hash, is_active)
+            VALUES (:email, :name, :password_hash, 1)
+            """
+        ),
+        {"email": email, "name": "Primary Admin", "password_hash": password_hash},
     )
-
-    # Upgrade existing databases by adding Telegram participant fields if missing.
-    existing_participant_columns = {
-        row["name"] for row in db.execute("PRAGMA table_info(participants)").fetchall()
-    }
-    required_participant_columns = {
-        "telegram_chat_id": "TEXT DEFAULT ''",
-        "notify_telegram": "INTEGER NOT NULL DEFAULT 0",
-    }
-    for column_name, column_def in required_participant_columns.items():
-        if column_name not in existing_participant_columns:
-            db.execute(
-                f"ALTER TABLE participants ADD COLUMN {column_name} {column_def}"
-            )
-
-    # Join table linking each meeting to its selected participants and tracking channel status.
-    # email_status and telegram_status are '' (not sent), 'sent', or 'failed'.
-    db.execute(
-        """
-        CREATE TABLE IF NOT EXISTS meeting_participants (
-            meeting_id INTEGER NOT NULL,
-            participant_id INTEGER NOT NULL,
-            email_status TEXT NOT NULL DEFAULT '',
-            email_error TEXT NOT NULL DEFAULT '',
-            telegram_status TEXT NOT NULL DEFAULT '',
-            telegram_error TEXT NOT NULL DEFAULT '',
-            PRIMARY KEY (meeting_id, participant_id),
-            FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE CASCADE,
-            FOREIGN KEY (participant_id) REFERENCES participants(id) ON DELETE CASCADE
-        )
-        """
-    )
-
-    # Upgrade existing databases by adding email/Telegram delivery tracking columns if missing.
-    existing_mp_columns = {
-        row["name"]
-        for row in db.execute("PRAGMA table_info(meeting_participants)").fetchall()
-    }
-    required_mp_columns = {
-        "email_status": "TEXT NOT NULL DEFAULT ''",
-        "email_error": "TEXT NOT NULL DEFAULT ''",
-        "telegram_status": "TEXT NOT NULL DEFAULT ''",
-        "telegram_error": "TEXT NOT NULL DEFAULT ''",
-    }
-    for column_name, column_def in required_mp_columns.items():
-        if column_name not in existing_mp_columns:
-            db.execute(
-                f"ALTER TABLE meeting_participants ADD COLUMN {column_name} {column_def}"
-            )
     db.commit()
+
+
+def init_db():
+    """Initialize database tables and ensure at least one admin account exists."""
+    database.init_schema(get_engine())
+    ensure_bootstrap_admin()
+
+
+def record_audit(action, target_type="", target_id=None, details="", admin=None):
+    """Insert an audit log entry for an admin action."""
+    actor = admin if admin is not None else (
+        current_user if getattr(current_user, "is_authenticated", False) else None
+    )
+    admin_id = int(actor.id) if actor is not None else None
+    admin_email = actor.email if actor is not None else ""
+    db = get_db()
+    db.execute(
+        text(
+            """
+            INSERT INTO audit_logs (admin_id, admin_email, action, target_type, target_id, details)
+            VALUES (:admin_id, :admin_email, :action, :target_type, :target_id, :details)
+            """
+        ),
+        {
+            "admin_id": admin_id,
+            "admin_email": admin_email,
+            "action": action,
+            "target_type": target_type,
+            "target_id": target_id,
+            "details": details,
+        },
+    )
 
 
 @app.cli.command("init-db")
 def init_db_command():
-    """CLI command (`flask --app app init-db`) to initialize the SQLite database."""
+    """CLI command (`flask --app app init-db`) to initialize the database."""
     init_db()
-    print("Initialized the SQLite database.")
+    print("Initialized the database.")
 
 
 # ---------------------------------------------------------------------------
-# 3. Authentication Helper
+# 3. Multi-Admin Authentication (Flask-Login)
 # ---------------------------------------------------------------------------
 
-def login_required(view):
-    """Decorator that redirects unauthenticated users to the admin login page."""
-    @wraps(view)
-    def wrapped_view(*args, **kwargs):
-        if not session.get("is_admin"):
-            return redirect(url_for("login"))
-        return view(*args, **kwargs)
-    return wrapped_view
+class AdminUser(UserMixin):
+    """Authenticated admin account backed by the admins table."""
+
+    def __init__(self, row):
+        self.id = str(row["id"])
+        self.email = row["email"]
+        self.name = row["name"]
+        self._is_active = bool(row["is_active"])
+
+    @property
+    def is_active(self):
+        return self._is_active
+
+
+@login_manager.user_loader
+def load_admin_user(user_id):
+    """Load an active admin account by ID for Flask-Login."""
+    try:
+        admin_id = int(user_id)
+    except (TypeError, ValueError):
+        return None
+    db = get_db()
+    row = db.execute(
+        text(
+            """
+            SELECT id, email, name, is_active
+            FROM admins
+            WHERE id = :id AND is_active = 1
+            """
+        ),
+        {"id": admin_id},
+    ).mappings().fetchone()
+    return AdminUser(row) if row else None
 
 
 # ---------------------------------------------------------------------------
-# 4. Routes
+# 4. Health, Auth, Admin Management, Audit Log & Dashboard Routes
 # ---------------------------------------------------------------------------
+
+@app.route("/healthz")
+def healthz():
+    """Lightweight health check verifying database connectivity."""
+    try:
+        get_db().execute(text("SELECT 1")).scalar_one()
+        return jsonify({"status": "ok"}), 200
+    except Exception:
+        return jsonify({"status": "error"}), 503
+
 
 @app.route("/")
 def index():
     """Redirect logged-in admins to the dashboard, and everyone else to login."""
-    if session.get("is_admin"):
+    if current_user.is_authenticated:
         return redirect(url_for("dashboard"))
     return redirect(url_for("login"))
 
 
-def verify_admin_password(entered_password):
-    """Verify the submitted admin password against hash or UTF-8 constant-time digest."""
-    password_hash = (app.config.get("ADMIN_PASSWORD_HASH") or "").strip()
-    if password_hash:
-        return check_password_hash(password_hash, entered_password)
-    expected_password = app.config.get("ADMIN_PASSWORD") or ""
-    return hmac.compare_digest(
-        entered_password.encode("utf-8"),
-        expected_password.encode("utf-8"),
-    )
-
-
 @app.route("/login", methods=["GET", "POST"])
+@limiter.limit("5 per minute; 20 per hour", methods=["POST"])
 def login():
-    """Render the admin login form and verify the submitted password."""
-    # If already logged in, go straight to the dashboard.
-    if session.get("is_admin"):
+    """Render the admin login form and verify email + password."""
+    if current_user.is_authenticated:
         return redirect(url_for("dashboard"))
 
+    submitted_email = ""
     if request.method == "POST":
+        submitted_email = (request.form.get("email") or "").strip().lower()
+        lookup_email = submitted_email or app.config["ADMIN_EMAIL"]
         entered_password = request.form.get("password", "")
 
-        # Verify password safely (supports hashed passwords and non-ASCII UTF-8 input).
-        if verify_admin_password(entered_password):
-            session.clear()
-            session["is_admin"] = True
+        db = get_db()
+        row = db.execute(
+            text(
+                """
+                SELECT id, email, name, password_hash, is_active
+                FROM admins
+                WHERE LOWER(email) = :email
+                """
+            ),
+            {"email": lookup_email},
+        ).mappings().fetchone()
+
+        if (
+            row
+            and row["is_active"]
+            and check_password_hash(row["password_hash"], entered_password)
+        ):
+            user = AdminUser(row)
+            login_user(user)
+            session.permanent = True
+            record_audit("admin.login", "admin", row["id"], f"Signed in as {row['email']}", admin=user)
+            db.commit()
             return redirect(url_for("dashboard"))
 
-        flash("Invalid admin password. Please try again.", "error")
+        flash("Invalid email or password. Please try again.", "error")
 
-    return render_template("login.html")
+    return render_template(
+        "login.html",
+        submitted_email=submitted_email,
+        default_admin_email="" if is_production_env() else app.config["ADMIN_EMAIL"],
+    )
 
 
 @app.route("/logout", methods=["POST"])
 @login_required
 def logout():
-    """Log out the admin by clearing the session cookie."""
+    """Log out the current admin and record the logout event."""
+    db = get_db()
+    record_audit("admin.logout", "admin", int(current_user.id), f"Signed out {current_user.email}")
+    db.commit()
+    logout_user()
     session.clear()
     flash("You have been logged out.", "info")
     return redirect(url_for("login"))
+
+
+@app.route("/admins")
+@login_required
+def list_admins():
+    """List all admin accounts with management actions."""
+    db = get_db()
+    admins = db.execute(
+        text(
+            """
+            SELECT id, email, name, is_active, created_at
+            FROM admins
+            ORDER BY id ASC
+            """
+        )
+    ).mappings().fetchall()
+    return render_template("admins.html", admins=admins)
+
+
+@app.route("/admins/add", methods=["POST"])
+@login_required
+def add_admin():
+    """Create a new admin account with a hashed password."""
+    name = strip_header_newlines(request.form.get("name", ""))
+    email = strip_header_newlines(request.form.get("email", "")).lower()
+    password = request.form.get("password", "")
+
+    if not name or len(name) > MAX_NAME_LENGTH:
+        flash("Admin name is required.", "error")
+        return redirect(url_for("list_admins"))
+    if not email or len(email) > MAX_EMAIL_LENGTH or not EMAIL_RE.match(email):
+        flash("Please enter a valid admin email address.", "error")
+        return redirect(url_for("list_admins"))
+    if len(password) < MIN_PRODUCTION_PASSWORD_LENGTH:
+        flash(
+            f"Admin password must be at least {MIN_PRODUCTION_PASSWORD_LENGTH} characters.",
+            "error",
+        )
+        return redirect(url_for("list_admins"))
+
+    db = get_db()
+    existing = db.execute(
+        text("SELECT id FROM admins WHERE LOWER(email) = :email"),
+        {"email": email},
+    ).fetchone()
+    if existing:
+        flash("An admin with that email already exists.", "error")
+        return redirect(url_for("list_admins"))
+
+    new_id = db.execute(
+        text(
+            """
+            INSERT INTO admins (email, name, password_hash, is_active)
+            VALUES (:email, :name, :password_hash, 1)
+            RETURNING id
+            """
+        ),
+        {
+            "email": email,
+            "name": name,
+            "password_hash": generate_password_hash(password),
+        },
+    ).scalar_one()
+    record_audit("admin.create", "admin", new_id, f"Created admin {email}")
+    db.commit()
+    flash(f"Added admin '{name}' ({email}).", "success")
+    return redirect(url_for("list_admins"))
+
+
+@app.route("/admins/<int:admin_id>/toggle", methods=["POST"])
+@login_required
+def toggle_admin(admin_id):
+    """Activate or deactivate another admin account."""
+    if str(admin_id) == str(current_user.id):
+        flash("You cannot deactivate your own admin account.", "error")
+        return redirect(url_for("list_admins"))
+
+    db = get_db()
+    row = db.execute(
+        text("SELECT id, email, is_active FROM admins WHERE id = :id"),
+        {"id": admin_id},
+    ).mappings().fetchone()
+    if row is None:
+        abort(404)
+
+    new_state = 0 if row["is_active"] else 1
+    db.execute(
+        text("UPDATE admins SET is_active = :state WHERE id = :id"),
+        {"state": new_state, "id": admin_id},
+    )
+    state_label = "activated" if new_state else "deactivated"
+    record_audit("admin.toggle_active", "admin", admin_id, f"{state_label} {row['email']}")
+    db.commit()
+    flash(f"Admin '{row['email']}' has been {state_label}.", "info")
+    return redirect(url_for("list_admins"))
+
+
+@app.route("/admins/<int:admin_id>/reset-password", methods=["POST"])
+@login_required
+def reset_admin_password(admin_id):
+    """Reset an admin account's password."""
+    new_password = request.form.get("password", "")
+    if len(new_password) < MIN_PRODUCTION_PASSWORD_LENGTH:
+        flash(
+            f"New password must be at least {MIN_PRODUCTION_PASSWORD_LENGTH} characters.",
+            "error",
+        )
+        return redirect(url_for("list_admins"))
+
+    db = get_db()
+    row = db.execute(
+        text("SELECT id, email FROM admins WHERE id = :id"),
+        {"id": admin_id},
+    ).mappings().fetchone()
+    if row is None:
+        abort(404)
+
+    db.execute(
+        text("UPDATE admins SET password_hash = :pw WHERE id = :id"),
+        {"pw": generate_password_hash(new_password), "id": admin_id},
+    )
+    record_audit("admin.reset_password", "admin", admin_id, f"Reset password for {row['email']}")
+    db.commit()
+    flash(f"Updated password for '{row['email']}'.", "success")
+    return redirect(url_for("list_admins"))
+
+
+@app.route("/audit-log")
+@login_required
+def audit_log():
+    """Display the most recent 100 admin activity entries."""
+    db = get_db()
+    logs = db.execute(
+        text(
+            """
+            SELECT id, admin_email, action, target_type, target_id, details, created_at
+            FROM audit_logs
+            ORDER BY id DESC
+            LIMIT 100
+            """
+        )
+    ).mappings().fetchall()
+    return render_template("audit_log.html", logs=logs)
 
 
 @app.route("/dashboard")
@@ -393,51 +635,57 @@ def dashboard():
 
     # Upcoming meetings exclude cancelled records.
     meetings = db.execute(
-        """
-        SELECT
-            id,
-            meeting_type,
-            title,
-            meeting_date,
-            meeting_time,
-            duration,
-            agenda,
-            platform,
-            meeting_link,
-            status
-        FROM meetings
-        WHERE status != 'cancelled'
-        ORDER BY meeting_date ASC, meeting_time ASC, id ASC
-        """
-    ).fetchall()
+        text(
+            """
+            SELECT
+                id,
+                meeting_type,
+                title,
+                meeting_date,
+                meeting_time,
+                duration,
+                agenda,
+                platform,
+                meeting_link,
+                status
+            FROM meetings
+            WHERE status != 'cancelled'
+            ORDER BY meeting_date ASC, meeting_time ASC, id ASC
+            """
+        )
+    ).mappings().fetchall()
 
     # Keep cancelled meetings accessible separately (no permanent deletion).
     cancelled_meetings = db.execute(
-        """
-        SELECT
-            id,
-            meeting_type,
-            title,
-            meeting_date,
-            meeting_time,
-            duration,
-            platform,
-            status
-        FROM meetings
-        WHERE status = 'cancelled'
-        ORDER BY meeting_date DESC, meeting_time DESC, id DESC
-        """
-    ).fetchall()
+        text(
+            """
+            SELECT
+                id,
+                meeting_type,
+                title,
+                meeting_date,
+                meeting_time,
+                duration,
+                platform,
+                status
+            FROM meetings
+            WHERE status = 'cancelled'
+            ORDER BY meeting_date DESC, meeting_time DESC, id DESC
+            """
+        )
+    ).mappings().fetchall()
 
     # Fetch linked participant names in one query and group them by meeting ID.
     participant_rows = db.execute(
-        """
-        SELECT mp.meeting_id, p.name
-        FROM meeting_participants mp
-        JOIN participants p ON p.id = mp.participant_id
-        ORDER BY p.name COLLATE NOCASE ASC
-        """
-    ).fetchall()
+        text(
+            """
+            SELECT mp.meeting_id, p.name
+            FROM meeting_participants mp
+            JOIN participants p ON p.id = mp.participant_id
+            ORDER BY LOWER(p.name) ASC
+            """
+        )
+    ).mappings().fetchall()
 
     participants_by_meeting = {}
     for row in participant_rows:
@@ -445,8 +693,8 @@ def dashboard():
 
     # Count all saved participants for the dashboard summary card.
     total_participants = db.execute(
-        "SELECT COUNT(*) AS count FROM participants"
-    ).fetchone()["count"]
+        text("SELECT COUNT(*) FROM participants")
+    ).scalar_one()
 
     return render_template(
         "dashboard.html",
@@ -556,21 +804,23 @@ def get_all_participants():
     """Return all participants ordered alphabetically for checkbox selection."""
     db = get_db()
     return db.execute(
-        """
-        SELECT id, name, whatsapp_number, email, telegram_chat_id
-        FROM participants
-        ORDER BY name COLLATE NOCASE ASC, id ASC
-        """
-    ).fetchall()
+        text(
+            """
+            SELECT id, name, whatsapp_number, email, telegram_chat_id
+            FROM participants
+            ORDER BY LOWER(name) ASC, id ASC
+            """
+        )
+    ).mappings().fetchall()
 
 
 def get_meeting_participant_ids(meeting_id):
     """Return the list of participant IDs currently assigned to a meeting."""
     db = get_db()
     rows = db.execute(
-        "SELECT participant_id FROM meeting_participants WHERE meeting_id = ?",
-        (meeting_id,),
-    ).fetchall()
+        text("SELECT participant_id FROM meeting_participants WHERE meeting_id = :meeting_id"),
+        {"meeting_id": meeting_id},
+    ).mappings().fetchall()
     return [row["participant_id"] for row in rows]
 
 
@@ -580,21 +830,35 @@ def sync_meeting_participants(meeting_id, selected_ids, valid_participant_ids):
     valid_selected = [pid for pid in selected_ids if pid in valid_participant_ids]
 
     if valid_selected:
-        placeholders = ",".join("?" for _ in valid_selected)
+        params = {"meeting_id": meeting_id}
+        param_names = []
+        for idx, pid in enumerate(valid_selected):
+            key = f"pid_{idx}"
+            params[key] = pid
+            param_names.append(f":{key}")
+        placeholders = ",".join(param_names)
         db.execute(
-            f"DELETE FROM meeting_participants WHERE meeting_id = ? AND participant_id NOT IN ({placeholders})",  # nosec B608
-            [meeting_id, *valid_selected],
+            text(
+                f"DELETE FROM meeting_participants WHERE meeting_id = :meeting_id AND participant_id NOT IN ({placeholders})"  # nosec B608
+            ),
+            params,
         )
     else:
-        db.execute("DELETE FROM meeting_participants WHERE meeting_id = ?", (meeting_id,))
+        db.execute(
+            text("DELETE FROM meeting_participants WHERE meeting_id = :meeting_id"),
+            {"meeting_id": meeting_id},
+        )
 
     for participant_id in valid_selected:
         db.execute(
-            """
-            INSERT OR IGNORE INTO meeting_participants (meeting_id, participant_id)
-            VALUES (?, ?)
-            """,
-            (meeting_id, participant_id),
+            text(
+                """
+                INSERT INTO meeting_participants (meeting_id, participant_id)
+                VALUES (:meeting_id, :participant_id)
+                ON CONFLICT (meeting_id, participant_id) DO NOTHING
+                """
+            ),
+            {"meeting_id": meeting_id, "participant_id": participant_id},
         )
 
 
@@ -624,46 +888,57 @@ def create_meeting():
             flash(error, "error")
         else:
             # Insert the meeting record first to obtain its new ID.
-            cursor = db.execute(
-                """
-                INSERT INTO meetings (
-                    meeting_type,
-                    title,
-                    meeting_date,
-                    meeting_time,
-                    duration,
-                    agenda,
-                    platform,
-                    meeting_link
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    meeting["meeting_type"],
-                    meeting["title"],
-                    meeting["meeting_date"],
-                    meeting["meeting_time"],
-                    meeting["duration"],
-                    meeting["agenda"],
-                    meeting["platform"],
-                    meeting["meeting_link"],
+            meeting_id = db.execute(
+                text(
+                    """
+                    INSERT INTO meetings (
+                        meeting_type,
+                        title,
+                        meeting_date,
+                        meeting_time,
+                        duration,
+                        agenda,
+                        platform,
+                        meeting_link
+                    )
+                    VALUES (
+                        :meeting_type,
+                        :title,
+                        :meeting_date,
+                        :meeting_time,
+                        :duration,
+                        :agenda,
+                        :platform,
+                        :meeting_link
+                    )
+                    RETURNING id
+                    """
                 ),
-            )
-            meeting_id = cursor.lastrowid
+                {
+                    "meeting_type": meeting["meeting_type"],
+                    "title": meeting["title"],
+                    "meeting_date": meeting["meeting_date"],
+                    "meeting_time": meeting["meeting_time"],
+                    "duration": meeting["duration"],
+                    "agenda": meeting["agenda"],
+                    "platform": meeting["platform"],
+                    "meeting_link": meeting["meeting_link"],
+                },
+            ).scalar_one()
 
             # Auto-generate the Jitsi Meet link once the meeting ID is assigned.
             if meeting["platform"] == JITSI_PLATFORM:
                 jitsi_link = build_jitsi_link(meeting_id)
                 db.execute(
-                    "UPDATE meetings SET meeting_link = ? WHERE id = ?",
-                    (jitsi_link, meeting_id),
+                    text("UPDATE meetings SET meeting_link = :link WHERE id = :id"),
+                    {"link": jitsi_link, "id": meeting_id},
                 )
 
             valid_participant_ids = {p["id"] for p in participants}
             sync_meeting_participants(
                 meeting_id, meeting["participant_ids"], valid_participant_ids
             )
-
+            record_audit("meeting.create", "meeting", meeting_id, f"Created '{meeting['title']}'")
             db.commit()
             flash(f"Created meeting '{meeting['title']}'.", "success")
             return redirect(url_for("dashboard"))
@@ -706,36 +981,38 @@ def edit_meeting(meeting_id):
 
             db = get_db()
             db.execute(
-                """
-                UPDATE meetings
-                SET meeting_type = ?,
-                    title = ?,
-                    meeting_date = ?,
-                    meeting_time = ?,
-                    duration = ?,
-                    agenda = ?,
-                    platform = ?,
-                    meeting_link = ?
-                WHERE id = ?
-                """,
-                (
-                    meeting["meeting_type"],
-                    meeting["title"],
-                    meeting["meeting_date"],
-                    meeting["meeting_time"],
-                    meeting["duration"],
-                    meeting["agenda"],
-                    meeting["platform"],
-                    meeting["meeting_link"],
-                    meeting_id,
+                text(
+                    """
+                    UPDATE meetings
+                    SET meeting_type = :meeting_type,
+                        title = :title,
+                        meeting_date = :meeting_date,
+                        meeting_time = :meeting_time,
+                        duration = :duration,
+                        agenda = :agenda,
+                        platform = :platform,
+                        meeting_link = :meeting_link
+                    WHERE id = :id
+                    """
                 ),
+                {
+                    "meeting_type": meeting["meeting_type"],
+                    "title": meeting["title"],
+                    "meeting_date": meeting["meeting_date"],
+                    "meeting_time": meeting["meeting_time"],
+                    "duration": meeting["duration"],
+                    "agenda": meeting["agenda"],
+                    "platform": meeting["platform"],
+                    "meeting_link": meeting["meeting_link"],
+                    "id": meeting_id,
+                },
             )
 
             valid_participant_ids = {p["id"] for p in participants}
             sync_meeting_participants(
                 meeting_id, meeting["participant_ids"], valid_participant_ids
             )
-
+            record_audit("meeting.edit", "meeting", meeting_id, f"Updated '{meeting['title']}'")
             db.commit()
             flash(f"Updated meeting '{meeting['title']}'.", "success")
             return redirect(url_for("meeting_detail", meeting_id=meeting_id))
@@ -773,47 +1050,64 @@ def duplicate_meeting(meeting_id):
         else:
             db = get_db()
             # New duplicated meetings are always saved with status='scheduled'.
-            cursor = db.execute(
-                """
-                INSERT INTO meetings (
-                    meeting_type,
-                    title,
-                    meeting_date,
-                    meeting_time,
-                    duration,
-                    agenda,
-                    platform,
-                    meeting_link,
-                    status
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'scheduled')
-                """,
-                (
-                    meeting["meeting_type"],
-                    meeting["title"],
-                    meeting["meeting_date"],
-                    meeting["meeting_time"],
-                    meeting["duration"],
-                    meeting["agenda"],
-                    meeting["platform"],
-                    meeting["meeting_link"],
+            new_meeting_id = db.execute(
+                text(
+                    """
+                    INSERT INTO meetings (
+                        meeting_type,
+                        title,
+                        meeting_date,
+                        meeting_time,
+                        duration,
+                        agenda,
+                        platform,
+                        meeting_link,
+                        status
+                    )
+                    VALUES (
+                        :meeting_type,
+                        :title,
+                        :meeting_date,
+                        :meeting_time,
+                        :duration,
+                        :agenda,
+                        :platform,
+                        :meeting_link,
+                        'scheduled'
+                    )
+                    RETURNING id
+                    """
                 ),
-            )
-            new_meeting_id = cursor.lastrowid
+                {
+                    "meeting_type": meeting["meeting_type"],
+                    "title": meeting["title"],
+                    "meeting_date": meeting["meeting_date"],
+                    "meeting_time": meeting["meeting_time"],
+                    "duration": meeting["duration"],
+                    "agenda": meeting["agenda"],
+                    "platform": meeting["platform"],
+                    "meeting_link": meeting["meeting_link"],
+                },
+            ).scalar_one()
 
             # Auto-generate a fresh Jitsi Meet link for the duplicated meeting.
             if meeting["platform"] == JITSI_PLATFORM:
                 jitsi_link = build_jitsi_link(new_meeting_id)
                 db.execute(
-                    "UPDATE meetings SET meeting_link = ? WHERE id = ?",
-                    (jitsi_link, new_meeting_id),
+                    text("UPDATE meetings SET meeting_link = :link WHERE id = :id"),
+                    {"link": jitsi_link, "id": new_meeting_id},
                 )
 
             valid_participant_ids = {p["id"] for p in participants}
             sync_meeting_participants(
                 new_meeting_id, meeting["participant_ids"], valid_participant_ids
             )
-
+            record_audit(
+                "meeting.duplicate",
+                "meeting",
+                new_meeting_id,
+                f"Duplicated from #{meeting_id} as '{meeting['title']}'",
+            )
             db.commit()
             flash(f"Duplicated meeting '{meeting['title']}'.", "success")
             return redirect(url_for("meeting_detail", meeting_id=new_meeting_id))
@@ -836,9 +1130,10 @@ def cancel_meeting(meeting_id):
     meeting = get_meeting_or_404(meeting_id)
     db = get_db()
     db.execute(
-        "UPDATE meetings SET status = 'cancelled' WHERE id = ?",
-        (meeting_id,),
+        text("UPDATE meetings SET status = 'cancelled' WHERE id = :id"),
+        {"id": meeting_id},
     )
+    record_audit("meeting.cancel", "meeting", meeting_id, f"Cancelled '{meeting['title']}'")
     db.commit()
     flash(f"Meeting '{meeting['title']}' has been cancelled.", "info")
     return redirect(url_for("meeting_detail", meeting_id=meeting_id))
@@ -848,23 +1143,25 @@ def get_meeting_or_404(meeting_id):
     """Fetch a single meeting by ID or return a 404 Not Found error."""
     db = get_db()
     meeting = db.execute(
-        """
-        SELECT
-            id,
-            meeting_type,
-            title,
-            meeting_date,
-            meeting_time,
-            duration,
-            agenda,
-            platform,
-            meeting_link,
-            status
-        FROM meetings
-        WHERE id = ?
-        """,
-        (meeting_id,),
-    ).fetchone()
+        text(
+            """
+            SELECT
+                id,
+                meeting_type,
+                title,
+                meeting_date,
+                meeting_time,
+                duration,
+                agenda,
+                platform,
+                meeting_link,
+                status
+            FROM meetings
+            WHERE id = :id
+            """
+        ),
+        {"id": meeting_id},
+    ).mappings().fetchone()
     if meeting is None:
         abort(404)
     return meeting
@@ -1495,27 +1792,29 @@ def meeting_detail(meeting_id):
 
     # Load participants assigned to this meeting along with recorded Email and Telegram status.
     participant_rows = db.execute(
-        """
-        SELECT
-            p.id,
-            p.name,
-            p.whatsapp_number,
-            p.email,
-            p.telegram_chat_id,
-            p.notify_email,
-            p.notify_whatsapp,
-            p.notify_telegram,
-            mp.email_status,
-            mp.email_error,
-            mp.telegram_status,
-            mp.telegram_error
-        FROM meeting_participants mp
-        JOIN participants p ON p.id = mp.participant_id
-        WHERE mp.meeting_id = ?
-        ORDER BY p.name COLLATE NOCASE ASC, p.id ASC
-        """,
-        (meeting_id,),
-    ).fetchall()
+        text(
+            """
+            SELECT
+                p.id,
+                p.name,
+                p.whatsapp_number,
+                p.email,
+                p.telegram_chat_id,
+                p.notify_email,
+                p.notify_whatsapp,
+                p.notify_telegram,
+                mp.email_status,
+                mp.email_error,
+                mp.telegram_status,
+                mp.telegram_error
+            FROM meeting_participants mp
+            JOIN participants p ON p.id = mp.participant_id
+            WHERE mp.meeting_id = :meeting_id
+            ORDER BY LOWER(p.name) ASC, p.id ASC
+            """
+        ),
+        {"meeting_id": meeting_id},
+    ).mappings().fetchall()
 
     announcement_post = build_announcement_post(meeting)
     formatted_date, formatted_time = format_meeting_datetime(
@@ -1576,26 +1875,30 @@ def deliver_meeting_notifications(meeting_id, include_poster=False):
     db = get_db()
 
     email_recipients = db.execute(
-        """
-        SELECT p.id, p.name, p.email
-        FROM meeting_participants mp
-        JOIN participants p ON p.id = mp.participant_id
-        WHERE mp.meeting_id = ? AND p.notify_email = 1
-        ORDER BY p.name COLLATE NOCASE ASC, p.id ASC
-        """,
-        (meeting_id,),
-    ).fetchall()
+        text(
+            """
+            SELECT p.id, p.name, p.email
+            FROM meeting_participants mp
+            JOIN participants p ON p.id = mp.participant_id
+            WHERE mp.meeting_id = :meeting_id AND p.notify_email = 1
+            ORDER BY LOWER(p.name) ASC, p.id ASC
+            """
+        ),
+        {"meeting_id": meeting_id},
+    ).mappings().fetchall()
 
     telegram_recipients = db.execute(
-        """
-        SELECT p.id, p.name, p.telegram_chat_id
-        FROM meeting_participants mp
-        JOIN participants p ON p.id = mp.participant_id
-        WHERE mp.meeting_id = ? AND p.notify_telegram = 1
-        ORDER BY p.name COLLATE NOCASE ASC, p.id ASC
-        """,
-        (meeting_id,),
-    ).fetchall()
+        text(
+            """
+            SELECT p.id, p.name, p.telegram_chat_id
+            FROM meeting_participants mp
+            JOIN participants p ON p.id = mp.participant_id
+            WHERE mp.meeting_id = :meeting_id AND p.notify_telegram = 1
+            ORDER BY LOWER(p.name) ASC, p.id ASC
+            """
+        ),
+        {"meeting_id": meeting_id},
+    ).mappings().fetchall()
 
     if not email_recipients and not telegram_recipients:
         flash(
@@ -1652,12 +1955,19 @@ def deliver_meeting_notifications(meeting_id, include_poster=False):
             else:
                 email_failed += 1
             db.execute(
-                """
-                UPDATE meeting_participants
-                SET email_status = ?, email_error = ?
-                WHERE meeting_id = ? AND participant_id = ?
-                """,
-                (status, error_message, meeting_id, participant_id),
+                text(
+                    """
+                    UPDATE meeting_participants
+                    SET email_status = :status, email_error = :error
+                    WHERE meeting_id = :meeting_id AND participant_id = :participant_id
+                    """
+                ),
+                {
+                    "status": status,
+                    "error": error_message,
+                    "meeting_id": meeting_id,
+                    "participant_id": participant_id,
+                },
             )
 
         total_sent += email_sent
@@ -1684,12 +1994,19 @@ def deliver_meeting_notifications(meeting_id, include_poster=False):
             else:
                 telegram_failed += 1
             db.execute(
-                """
-                UPDATE meeting_participants
-                SET telegram_status = ?, telegram_error = ?
-                WHERE meeting_id = ? AND participant_id = ?
-                """,
-                (status, error_message, meeting_id, participant_id),
+                text(
+                    """
+                    UPDATE meeting_participants
+                    SET telegram_status = :status, telegram_error = :error
+                    WHERE meeting_id = :meeting_id AND participant_id = :participant_id
+                    """
+                ),
+                {
+                    "status": status,
+                    "error": error_message,
+                    "meeting_id": meeting_id,
+                    "participant_id": participant_id,
+                },
             )
 
         total_sent += telegram_sent
@@ -1698,10 +2015,12 @@ def deliver_meeting_notifications(meeting_id, include_poster=False):
             f"Telegram: {telegram_sent} sent, {telegram_failed} failed"
         )
 
-    db.commit()
-
+    action_key = "meeting.send_poster" if include_poster else "meeting.send_all"
     action_label = "Send Poster" if include_poster else "Send to All"
     summary_text = f"{action_label} complete — " + "; ".join(channel_summaries) + "."
+    record_audit(action_key, "meeting", meeting_id, summary_text)
+    db.commit()
+
     if total_failed == 0:
         flash(summary_text, "success")
     elif total_sent == 0:
@@ -1749,15 +2068,17 @@ def send_meeting_email(meeting_id):
 
     # Select only assigned participants who have Notify by Email enabled.
     recipients = db.execute(
-        """
-        SELECT p.id, p.name, p.email
-        FROM meeting_participants mp
-        JOIN participants p ON p.id = mp.participant_id
-        WHERE mp.meeting_id = ? AND p.notify_email = 1
-        ORDER BY p.name COLLATE NOCASE ASC, p.id ASC
-        """,
-        (meeting_id,),
-    ).fetchall()
+        text(
+            """
+            SELECT p.id, p.name, p.email
+            FROM meeting_participants mp
+            JOIN participants p ON p.id = mp.participant_id
+            WHERE mp.meeting_id = :meeting_id AND p.notify_email = 1
+            ORDER BY LOWER(p.name) ASC, p.id ASC
+            """
+        ),
+        {"meeting_id": meeting_id},
+    ).mappings().fetchall()
 
     if not recipients:
         flash("No selected participants have Notify by Email turned on.", "info")
@@ -1779,14 +2100,27 @@ def send_meeting_email(meeting_id):
             failed_count += 1
 
         db.execute(
-            """
-            UPDATE meeting_participants
-            SET email_status = ?, email_error = ?
-            WHERE meeting_id = ? AND participant_id = ?
-            """,
-            (status, error_message, meeting_id, participant_id),
+            text(
+                """
+                UPDATE meeting_participants
+                SET email_status = :status, email_error = :error
+                WHERE meeting_id = :meeting_id AND participant_id = :participant_id
+                """
+            ),
+            {
+                "status": status,
+                "error": error_message,
+                "meeting_id": meeting_id,
+                "participant_id": participant_id,
+            },
         )
 
+    record_audit(
+        "meeting.send_email",
+        "meeting",
+        meeting_id,
+        f"Email: {sent_count} sent, {failed_count} failed",
+    )
     db.commit()
 
     if failed_count == 0:
@@ -1848,21 +2182,23 @@ def get_participant_or_404(participant_id):
     """Fetch a single participant by ID or return a 404 Not Found error."""
     db = get_db()
     participant = db.execute(
-        """
-        SELECT
-            id,
-            name,
-            whatsapp_number,
-            email,
-            telegram_chat_id,
-            notify_email,
-            notify_whatsapp,
-            notify_telegram
-        FROM participants
-        WHERE id = ?
-        """,
-        (participant_id,),
-    ).fetchone()
+        text(
+            """
+            SELECT
+                id,
+                name,
+                whatsapp_number,
+                email,
+                telegram_chat_id,
+                notify_email,
+                notify_whatsapp,
+                notify_telegram
+            FROM participants
+            WHERE id = :id
+            """
+        ),
+        {"id": participant_id},
+    ).mappings().fetchone()
     if participant is None:
         abort(404)
     return participant
@@ -1947,27 +2283,29 @@ def list_participants():
     """Display all saved participants ordered alphabetically by name."""
     db = get_db()
     participants = db.execute(
-        """
-        SELECT
-            id,
-            name,
-            whatsapp_number,
-            email,
-            telegram_chat_id,
-            notify_email,
-            notify_whatsapp,
-            notify_telegram
-        FROM participants
-        ORDER BY name COLLATE NOCASE ASC, id ASC
-        """
-    ).fetchall()
+        text(
+            """
+            SELECT
+                id,
+                name,
+                whatsapp_number,
+                email,
+                telegram_chat_id,
+                notify_email,
+                notify_whatsapp,
+                notify_telegram
+            FROM participants
+            ORDER BY LOWER(name) ASC, id ASC
+            """
+        )
+    ).mappings().fetchall()
     return render_template("participants_list.html", participants=participants)
 
 
 @app.route("/participants/add", methods=["GET", "POST"])
 @login_required
 def add_participant():
-    """Render the add-participant form and save a new participant to SQLite."""
+    """Render the add-participant form and save a new participant."""
     # Default values for a new participant form.
     participant = {
         "name": "",
@@ -1985,28 +2323,42 @@ def add_participant():
             flash(error, "error")
         else:
             db = get_db()
-            db.execute(
-                """
-                INSERT INTO participants (
-                    name,
-                    whatsapp_number,
-                    email,
-                    telegram_chat_id,
-                    notify_email,
-                    notify_whatsapp,
-                    notify_telegram
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    participant["name"],
-                    participant["whatsapp_number"],
-                    participant["email"],
-                    participant["telegram_chat_id"],
-                    participant["notify_email"],
-                    participant["notify_whatsapp"],
-                    participant["notify_telegram"],
+            new_id = db.execute(
+                text(
+                    """
+                    INSERT INTO participants (
+                        name,
+                        whatsapp_number,
+                        email,
+                        telegram_chat_id,
+                        notify_email,
+                        notify_whatsapp,
+                        notify_telegram
+                    )
+                    VALUES (
+                        :name,
+                        :whatsapp_number,
+                        :email,
+                        :telegram_chat_id,
+                        :notify_email,
+                        :notify_whatsapp,
+                        :notify_telegram
+                    )
+                    RETURNING id
+                    """
                 ),
+                {
+                    "name": participant["name"],
+                    "whatsapp_number": participant["whatsapp_number"],
+                    "email": participant["email"],
+                    "telegram_chat_id": participant["telegram_chat_id"],
+                    "notify_email": participant["notify_email"],
+                    "notify_whatsapp": participant["notify_whatsapp"],
+                    "notify_telegram": participant["notify_telegram"],
+                },
+            ).scalar_one()
+            record_audit(
+                "participant.create", "participant", new_id, f"Added '{participant['name']}'"
             )
             db.commit()
             flash(f"Added participant '{participant['name']}'.", "success")
@@ -2034,27 +2386,35 @@ def edit_participant(participant_id):
         else:
             db = get_db()
             db.execute(
-                """
-                UPDATE participants
-                SET name = ?,
-                    whatsapp_number = ?,
-                    email = ?,
-                    telegram_chat_id = ?,
-                    notify_email = ?,
-                    notify_whatsapp = ?,
-                    notify_telegram = ?
-                WHERE id = ?
-                """,
-                (
-                    participant["name"],
-                    participant["whatsapp_number"],
-                    participant["email"],
-                    participant["telegram_chat_id"],
-                    participant["notify_email"],
-                    participant["notify_whatsapp"],
-                    participant["notify_telegram"],
-                    participant_id,
+                text(
+                    """
+                    UPDATE participants
+                    SET name = :name,
+                        whatsapp_number = :whatsapp_number,
+                        email = :email,
+                        telegram_chat_id = :telegram_chat_id,
+                        notify_email = :notify_email,
+                        notify_whatsapp = :notify_whatsapp,
+                        notify_telegram = :notify_telegram
+                    WHERE id = :id
+                    """
                 ),
+                {
+                    "name": participant["name"],
+                    "whatsapp_number": participant["whatsapp_number"],
+                    "email": participant["email"],
+                    "telegram_chat_id": participant["telegram_chat_id"],
+                    "notify_email": participant["notify_email"],
+                    "notify_whatsapp": participant["notify_whatsapp"],
+                    "notify_telegram": participant["notify_telegram"],
+                    "id": participant_id,
+                },
+            )
+            record_audit(
+                "participant.edit",
+                "participant",
+                participant_id,
+                f"Updated '{participant['name']}'",
             )
             db.commit()
             flash(f"Updated participant '{participant['name']}'.", "success")
@@ -2075,7 +2435,16 @@ def delete_participant(participant_id):
 
     if request.method == "POST":
         db = get_db()
-        db.execute("DELETE FROM participants WHERE id = ?", (participant_id,))
+        db.execute(
+            text("DELETE FROM participants WHERE id = :id"),
+            {"id": participant_id},
+        )
+        record_audit(
+            "participant.delete",
+            "participant",
+            participant_id,
+            f"Deleted '{participant['name']}'",
+        )
         db.commit()
         flash(f"Deleted participant '{participant['name']}'.", "info")
         return redirect(url_for("list_participants"))
@@ -2086,7 +2455,7 @@ def delete_participant(participant_id):
 @app.route("/participants/import", methods=["GET", "POST"])
 @login_required
 def import_participants():
-    """Upload a CSV file and bulk-insert participants into SQLite."""
+    """Upload a CSV file and bulk-insert participants."""
     if request.method == "POST":
         uploaded_file = request.files.get("csv_file")
         if not uploaded_file or not uploaded_file.filename:
@@ -2156,30 +2525,46 @@ def import_participants():
             )
 
             db.execute(
-                """
-                INSERT INTO participants (
-                    name,
-                    whatsapp_number,
-                    email,
-                    telegram_chat_id,
-                    notify_email,
-                    notify_whatsapp,
-                    notify_telegram
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    name,
-                    whatsapp_number,
-                    email,
-                    telegram_chat_id,
-                    notify_email,
-                    notify_whatsapp,
-                    notify_telegram,
+                text(
+                    """
+                    INSERT INTO participants (
+                        name,
+                        whatsapp_number,
+                        email,
+                        telegram_chat_id,
+                        notify_email,
+                        notify_whatsapp,
+                        notify_telegram
+                    )
+                    VALUES (
+                        :name,
+                        :whatsapp_number,
+                        :email,
+                        :telegram_chat_id,
+                        :notify_email,
+                        :notify_whatsapp,
+                        :notify_telegram
+                    )
+                    """
                 ),
+                {
+                    "name": name,
+                    "whatsapp_number": whatsapp_number,
+                    "email": email,
+                    "telegram_chat_id": telegram_chat_id,
+                    "notify_email": notify_email,
+                    "notify_whatsapp": notify_whatsapp,
+                    "notify_telegram": notify_telegram,
+                },
             )
             imported_count += 1
 
+        record_audit(
+            "participant.import",
+            "participant",
+            None,
+            f"Imported {imported_count}, skipped {skipped_count}",
+        )
         db.commit()
 
         if skipped_count:

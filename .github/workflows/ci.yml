@@ -31,10 +31,10 @@ jobs:
         run: ruff check .
 
       - name: Run pytest with coverage
-        run: pytest --cov=app --cov-report=term-missing --cov-fail-under=70
+        run: pytest --cov=app --cov=db --cov-report=term-missing --cov-fail-under=70
 
       - name: Static security scan (bandit)
-        run: bandit -q -r app.py
+        run: bandit -q -r app.py db.py
 
       - name: Dependency vulnerability audit (pip-audit)
         run: pip-audit -r requirements.txt
@@ -47,11 +47,11 @@ jobs:
           GUNICORN_PID=$!
           trap 'kill "$GUNICORN_PID" 2>/dev/null || true' EXIT
           for _ in $(seq 1 20); do
-            if curl -fsS http://127.0.0.1:8000/login >/dev/null; then
-              echo "Gunicorn smoke test passed."
+            if curl -fsS http://127.0.0.1:8000/healthz >/dev/null; then
+              echo "Gunicorn /healthz smoke test passed."
               exit 0
             fi
             sleep 0.5
           done
-          echo "Gunicorn failed to respond on /login" >&2
+          echo "Gunicorn failed to respond on /healthz" >&2
           exit 1

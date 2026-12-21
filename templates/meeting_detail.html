@@ -26,8 +26,9 @@
                     method="post"
                     action="{{ url_for('cancel_meeting', meeting_id=meeting.id) }}"
                     class="inline-form"
-                    onsubmit="return confirm('Cancel this meeting?');"
+                    data-confirm="Cancel this meeting?"
                 >
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <button type="submit" class="btn btn-danger btn-xs">Cancel</button>
                 </form>
             {% endif %}
@@ -105,8 +106,9 @@
                     method="post"
                     action="{{ url_for('send_meeting_all', meeting_id=meeting.id) }}"
                     class="inline-form"
-                    onsubmit="return confirm('Send announcement via Email ({{ email_enabled_count }}) and Telegram ({{ telegram_enabled_count }})?');"
+                    data-confirm="Send announcement via Email ({{ email_enabled_count }}) and Telegram ({{ telegram_enabled_count }})?"
                 >
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <button type="submit" class="btn btn-primary btn-sm">Send to All</button>
                 </form>
 
@@ -114,8 +116,9 @@
                     method="post"
                     action="{{ url_for('send_meeting_poster', meeting_id=meeting.id) }}"
                     class="inline-form"
-                    onsubmit="return confirm('Send PNG poster via Email attachment ({{ email_enabled_count }}) and Telegram photo ({{ telegram_enabled_count }})?');"
+                    data-confirm="Send PNG poster via Email attachment ({{ email_enabled_count }}) and Telegram photo ({{ telegram_enabled_count }})?"
                 >
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <button type="submit" class="btn btn-teal btn-sm">Send Poster</button>
                 </form>
             </div>
@@ -201,39 +204,4 @@
         </div>
     {% endif %}
 </section>
-
-<!-- Copy-to-clipboard behavior for the Copy Post button -->
-<script>
-    (function () {
-        const copyBtn = document.getElementById("copy-post-btn");
-        const postElement = document.getElementById("announcement-post");
-        if (!copyBtn || !postElement) return;
-
-        function showCopiedFeedback() {
-            copyBtn.textContent = "Copied!";
-            setTimeout(function () {
-                copyBtn.textContent = "Copy Post";
-            }, 2000);
-        }
-
-        copyBtn.addEventListener("click", function () {
-            const text = postElement.textContent;
-
-            // Use modern Clipboard API when available, with a textarea fallback.
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(text).then(showCopiedFeedback);
-            } else {
-                const temp = document.createElement("textarea");
-                temp.value = text;
-                temp.style.position = "fixed";
-                temp.style.opacity = "0";
-                document.body.appendChild(temp);
-                temp.select();
-                document.execCommand("copy");
-                document.body.removeChild(temp);
-                showCopiedFeedback();
-            }
-        });
-    })();
-</script>
 {% endblock %}
